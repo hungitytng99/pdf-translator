@@ -10,25 +10,32 @@ using UglyToad.PdfPig.Content;
 namespace PdfTranslator;
 
 public enum OcrMode { Auto, Always, Never }
-public sealed class TranslationException(string message) : Exception(message);
+public sealed class TranslationException(string message, Exception? inner = null) : Exception(message, inner);
 public sealed record TranslationResult(string OutputPath, IReadOnlyList<string> Warnings, UsageReport Usage);
 
 public sealed class TranslateOptions
 {
-    public string Model { get; set; } = "claude-opus-5-6";
-    /// Default: ANTHROPIC_API_KEY. Load it from a secret store, never from source code.
+    /// "claude", "openai", "gemini", "compatible" or a name added with ModelProviders.Register. Default: the one the model belongs to, else Claude.
+    public string? Provider { get; set; }
+    /// Default: the provider's default model.
+    public string? Model { get; set; }
+    /// Address of the API, for "compatible" and for proxies.
+    public string? BaseUrl { get; set; }
+    /// Your own provider. Takes the place of Provider, Model, BaseUrl and ApiKey.
+    public IModelProvider? CustomProvider { get; set; }
+    /// Default: the environment variable of the provider, like ANTHROPIC_API_KEY. Load it from a secret store, never from source code.
     public string? ApiKey { get; set; }
-    /// Default: ANTHROPIC_WORKSPACE_ID (wrkspc_...).
+    /// Claude only. Default: ANTHROPIC_WORKSPACE_ID (wrkspc_...).
     public string? WorkspaceId { get; set; }
     public string? SourceLanguage { get; set; }
     public string? Glossary { get; set; }
-    /// Ask Claude for the recurring terms of the whole document first, so that all pages use the same words.
+    /// Ask the model for the recurring terms of the whole document first, so that all pages use the same words.
     public bool AutoTerms { get; set; } = true;
     public OcrMode Ocr { get; set; } = OcrMode.Auto;
     public HashSet<int>? Pages { get; set; }
-    /// Calls to Claude at the same time.
+    /// Calls to the model at the same time.
     public int Parallelism { get; set; } = 12;
-    /// Half the price. The result takes up to an hour, in rare cases a day. Not eligible for zero data retention.
+    /// Half the price. The result takes up to an hour, in rare cases a day. Only for providers that have it: Claude.
     public bool Batch { get; set; }
     public int BatchPollSeconds { get; set; } = 20;
     /// Owner (permission) password of a protected PDF. Default: PDF_PASSWORD. The translated file is saved without protection.
@@ -38,7 +45,7 @@ public sealed class TranslateOptions
 
 /// <summary>
 /// File + language in, translated PDF out. For each page:
-/// 1. read the text layer, 2. render the page without its text, 3. ask Claude to translate the text layer and,
+/// 1. read the text layer, 2. render the page without its text, 3. ask the model to translate the text layer and,
 /// where there are pictures, the text inside them, 4. remove the old text, 5. set the new text in the same place.
 /// </summary>
 public sealed class DocumentTranslator(TranslateOptions options)
@@ -144,10 +151,13 @@ public sealed class DocumentTranslator(TranslateOptions options)
             ".png" or ".jpg" or ".jpeg" or ".webp" => ImageToPdf(input),
             var ext => throw new TranslationException($"Unsupported file type '{ext}'. Supported: pdf, png, jpg, webp."),
         };
+        var provider = options.CustomProvider ?? ModelProviders.Create(options); // before the work starts: a missing key is reported at once
+        using var owned = options.CustomProvider is null ? provider as IDisposable : null;
+        if (options.Batch && provider is not IBatchProvider) throw new TranslationException($"There is no batch mode for {provider.Model} yet. Leave out --batch.");
         _warnings.Clear(); _offTerms.Clear(); _terms = [];
         source = Unlock(source, options.PdfPassword ?? Environment.GetEnvironmentVariable("PDF_PASSWORD"));
 
-        _progress.Say($"{Path.GetFileName(input)} ({new FileInfo(input).Length / 1e6:0.0} MB) to {language}, {options.Model}{(options.Batch ? ", batch at half the price" : "")}");
+        _progress.Say($"{Path.GetFileName(input)} ({new FileInfo(input).Length / 1e6:0.0} MB) to {language}, {provider.Model}{(options.Batch ? ", batch at half the price" : "")}");
         _progress.Step("reading", "reading the file");
         var pages = ReadPages(source);
         _progress.Say($"{pages.Count} page(s) to translate");
@@ -158,14 +168,13 @@ public sealed class DocumentTranslator(TranslateOptions options)
         CheckStripped(blank, pages, p => p.Letters.Where(l => p.Unreadable.Contains(l.TextSequence)));
 
         string cache = Path.GetFullPath(output) + ".cache";
-        var client = ClaudeTranslator.CreateClient(options);
-        var jobs = new BatchJobs(client, options.Batch, cache, options.BatchPollSeconds, _progress.Say);
-        var claude = new ClaudeTranslator(options, language, cache, Usage, client, jobs);
+        var jobs = new BatchJobs(provider as IBatchProvider, options.Batch, cache, options.BatchPollSeconds, _progress.Say);
+        var model = new ModelTranslator(options, language, cache, Usage, provider, jobs);
         await jobs.ResumeAsync(ct);
         _progress.Step("terms", options.AutoTerms ? "collecting recurring terms" : "recurring terms are switched off");
-        await FixTermsAsync(claude, facts, output, ct);
+        await FixTermsAsync(model, facts, output, ct);
         _progress.Step("translating", $"translating {pages.Count} page(s), {_progress.Cost}", pages.Count);
-        var titles = options.Pages is null ? TranslateTitlesAsync(claude, source, ct) : Task.FromResult(new Dictionary<string, string>());
+        var titles = options.Pages is null ? TranslateTitlesAsync(model, source, ct) : Task.FromResult(new Dictionary<string, string>());
         jobs.Expect(pages.Count);
         await Parallel.ForEachAsync(pages, new ParallelOptions { MaxDegreeOfParallelism = options.Batch ? Math.Max(1, pages.Count) : Math.Max(1, options.Parallelism), CancellationToken = ct }, async (p, token) =>
         {
@@ -183,8 +192,8 @@ public sealed class DocumentTranslator(TranslateOptions options)
                 || p.Lines[i].Formulas.Any() && !p.Lines[i].Runs.Any(r => r.Math is null && r.Text.Any(char.IsLetter))).ToHashSet();
 
             var text = p.Lines.Where((_, i) => !p.Cut.Contains(i)).Any(l => l.Text.Any(char.IsLetter))
-                ? TranslateLinesAsync(claude, p, original, token) : Task.FromResult(p.Text);
-            var images = p.ReadImages ? ReadPicturesAsync(claude, p, token) : Task.FromResult(p.Images);
+                ? TranslateLinesAsync(model, p, original, token) : Task.FromResult(p.Text);
+            var images = p.ReadImages ? ReadPicturesAsync(model, p, token) : Task.FromResult(p.Images);
             await jobs.PageReadyAsync(token);
             await Task.WhenAll(text, images);
             (p.Text, p.Images) = (await text, await images);
@@ -220,14 +229,14 @@ public sealed class DocumentTranslator(TranslateOptions options)
         return new(output, _warnings, Usage);
     }
 
-    static async Task<TextReply> TranslateLinesAsync(ClaudeTranslator claude, PageWork p, SKBitmap original, CancellationToken ct)
+    static async Task<TextReply> TranslateLinesAsync(ModelTranslator model, PageWork p, SKBitmap original, CancellationToken ct)
     {
         string[] described = DescribeLines(p);
         var ids = Enumerable.Range(0, p.Lines.Count).Where(i => !p.Cut.Contains(i)).ToList();
         var parts = PageParts.Split(p.Lines, ids, p.Clean);
         var (first, repeats) = PageParts.FindRepeats(p.Lines, parts);
         Task<TextReply> Ask(IEnumerable<int> lines, string part, bool batch) =>
-            claude.TranslateTextAsync(p.Number, string.Join('\n', lines.Select(i => described[i])), original, p.Before, p.After, part, batch, ct);
+            model.TranslateTextAsync(p.Number, string.Join('\n', lines.Select(i => described[i])), original, p.Before, p.After, part, batch, ct);
 
         var replies = await Task.WhenAll(first.Select((part, n) => Ask(part, parts.Count == 1 ? "" : $"-{n + 1}", true)).ToList());
         var blocks = replies.SelectMany(r => r.Blocks).ToList();
@@ -294,15 +303,15 @@ public sealed class DocumentTranslator(TranslateOptions options)
             m => words.Contains((m.Groups[1].Value + m.Groups[2].Value).ToLowerInvariant()) ? m.Groups[1].Value + m.Groups[2].Value : m.Value) }).ToList();
     }
 
-    static async Task<ImageReply> ReadPicturesAsync(ClaudeTranslator claude, PageWork p, CancellationToken ct)
+    static async Task<ImageReply> ReadPicturesAsync(ModelTranslator model, PageWork p, CancellationToken ct)
     {
         var strips = PageParts.Strips(p.Clean);
-        if (strips.Count == 1) return await claude.TranslateImageAsync(p.Number, p.Clean.Bitmap, 0, "", ct);
+        if (strips.Count == 1) return await model.TranslateImageAsync(p.Number, p.Clean.Bitmap, 0, "", ct);
         var replies = await Task.WhenAll(strips.Select((s, n) =>
         {
             using var strip = new SKBitmap(p.Clean.Bitmap.Width, s.Bottom - s.Top, p.Clean.Bitmap.ColorType, p.Clean.Bitmap.AlphaType);
             using (var canvas = new SKCanvas(strip)) canvas.DrawBitmap(p.Clean.Bitmap, 0, -s.Top, new SKSamplingOptions(SKFilterMode.Nearest));
-            return claude.TranslateImageAsync(p.Number, strip, s.Top, $"-{n + 1}", ct); // encodes the picture before it returns
+            return model.TranslateImageAsync(p.Number, strip, s.Top, $"-{n + 1}", ct); // encodes the picture before it returns
         }).ToList());
         return new(replies.SelectMany(r => r.Items).ToArray());
     }
@@ -354,7 +363,7 @@ public sealed class DocumentTranslator(TranslateOptions options)
 
     static string Plain(string s) => Regex.Replace(s.Normalize(NormalizationForm.FormKC), @"\s+", " ").Trim().ToLowerInvariant();
 
-    async Task FixTermsAsync(ClaudeTranslator claude, DocumentFacts facts, string output, CancellationToken ct)
+    async Task FixTermsAsync(ModelTranslator model, DocumentFacts facts, string output, CancellationToken ct)
     {
         var distinct = facts.Texts.Where(t => t.Count(char.IsLetter) > 1).Distinct().ToList();
         if (!options.AutoTerms || distinct.Count < 30) return; // a page or two stay consistent without it
@@ -365,15 +374,15 @@ public sealed class DocumentTranslator(TranslateOptions options)
         // Dense pages are translated in parts, so a cell that says "None" twenty times needs one answer before that.
         var labels = facts.Texts.Select(t => t.Trim()).Where(t => t.Length is > 1 and <= 30 && t.Any(char.IsLetter)).GroupBy(t => t)
             .Where(g => g.Count() >= 3).OrderByDescending(g => g.Count()).Take(80).Select(g => g.Key).ToHashSet();
-        var reply = await claude.CollectTermsAsync(text.ToString(), string.Join('\n', labels), ct);
-        claude.Labels = (reply.Labels ?? []).Where(t => labels.Contains(t.Source) && !taken.Contains(Plain(t.Source)) && t.Target.Trim().Length is > 0 and <= 60 && !t.Target.Contains('\n'))
+        var reply = await model.CollectTermsAsync(text.ToString(), string.Join('\n', labels), ct);
+        model.Labels = (reply.Labels ?? []).Where(t => labels.Contains(t.Source) && !taken.Contains(Plain(t.Source)) && t.Target.Trim().Length is > 0 and <= 60 && !t.Target.Contains('\n'))
             .DistinctBy(t => t.Source).ToList();
 
         // Only terms that really recur, once each. The user's own glossary wins.
         string all = string.Join('\n', facts.Texts.Select(Plain));
-        claude.Terms = reply.Terms.Where(t => t.Source.Length is > 1 and <= 60 && t.Target.Trim().Length is > 0 and <= 80 && !(t.Source + t.Target).Contains('\n')
+        model.Terms = reply.Terms.Where(t => t.Source.Length is > 1 and <= 60 && t.Target.Trim().Length is > 0 and <= 80 && !(t.Source + t.Target).Contains('\n')
             && Regex.Count(all, Regex.Escape(Plain(t.Source))) >= 2 && taken.Add(Plain(t.Source))).Take(80).ToList();
-        _terms = claude.Terms;
+        _terms = model.Terms;
         if (_terms.Count == 0) return;
         string file = output + ".glossary.txt";
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(output))!);
@@ -459,14 +468,14 @@ public sealed class DocumentTranslator(TranslateOptions options)
         }
     }
 
-    static async Task<Dictionary<string, string>> TranslateTitlesAsync(ClaudeTranslator claude, byte[] source, CancellationToken ct)
+    static async Task<Dictionary<string, string>> TranslateTitlesAsync(ModelTranslator model, byte[] source, CancellationToken ct)
     {
         List<string> titles;
         using (var doc = PdfReader.Open(new MemoryStream(source), PdfDocumentOpenMode.Modify))
             titles = Bookmarks(doc).Select(b => b.Elements.GetString("/Title")).Prepend(doc.Info.Title).Where(t => t.Any(char.IsLetter)).Distinct().ToList();
         // A lone document title is mostly a file name.
         if (titles.Count < 2) return [];
-        return (await claude.TranslateTitlesAsync(titles, ct)).Titles.Where(t => t.I >= 0 && t.I < titles.Count && !string.IsNullOrWhiteSpace(t.T))
+        return (await model.TranslateTitlesAsync(titles, ct)).Titles.Where(t => t.I >= 0 && t.I < titles.Count && !string.IsNullOrWhiteSpace(t.T))
             .DistinctBy(t => t.I).ToDictionary(t => titles[t.I], t => t.T.Replace("\u200B", ""));
     }
 
@@ -554,7 +563,7 @@ public sealed class DocumentTranslator(TranslateOptions options)
         }
     }
 
-    /// Largest size Claude reads without shrinking the image, so its pixel coordinates match ours.
+    /// Fine enough to measure and erase text. Claude reads this size as it is; for other models the picture is made smaller before it is sent.
     static SKBitmap Render(byte[] pdf, PageWork p)
     {
         static bool Fits(int w, int h)
@@ -676,7 +685,7 @@ public sealed class DocumentTranslator(TranslateOptions options)
 
             var erased = item.Lines.Select(l => p.Clean.EraseLine(l, item.Lines)).OfType<Raster.Erased>().ToList();
             float tallest = item.Lines.Select(l => l.Y2 - l.Y1).DefaultIfEmpty().Max() / p.Clean.Scale;
-            if (erased.Count == 0) { Warn(p, item.Source, "was not found at the position Claude gave, left as is"); continue; }
+            if (erased.Count == 0) { Warn(p, item.Source, "was not found at the position the model gave, left as is"); continue; }
             foreach (var e in erased)
             {
                 using var image = SKImage.FromBitmap(e.Patch);

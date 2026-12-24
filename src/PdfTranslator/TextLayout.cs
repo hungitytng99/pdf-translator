@@ -52,7 +52,7 @@ static class TextLayout
     static bool NeedsShaping(string s) => s.Any(c => c is >= '\u0590' and <= '\u109F' or >= '\u1780' and <= '\u17FF' or >= '\uFB1D' and <= '\uFEFC');
     const string NoLineStart = "、。，．・：；？！）」』】〕》〉ー々,.:;?!)]}%";
 
-    /// Thai, Lao, Burmese and Khmer have no spaces between words. Claude marks the words with zero-width spaces.
+    /// Thai, Lao, Burmese and Khmer have no spaces between words. The model marks the words with zero-width spaces.
     static bool IsUnspaced(int c) => c is >= 0x0E00 and <= 0x0EFF or >= 0x1000 and <= 0x109F or >= 0x1780 and <= 0x17FF;
 
     static float Measure(string text, TextStyle s, SKTypeface face, float factor)

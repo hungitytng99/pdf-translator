@@ -2,15 +2,15 @@
 
 Translate a PDF, a scan or an image into another language and get back a PDF that looks like the original. Tables, colors, drawings, links and bookmarks stay where they are, and text inside pictures is translated too.
 
-It is a .NET command line tool and library. The translation is done by [Claude](https://platform.claude.com).
+It is a .NET command line tool and library. The translation is done by a language model of your choice: [Claude](https://platform.claude.com), [GPT](https://platform.openai.com), [Gemini](https://ai.google.dev), or anything with an OpenAI-compatible API, including models on your own computer.
 
 ```bash
 pdf-translator manual.pdf French
 ```
 
-> **Your document is sent to Anthropic.** The text and an image of each page go to the Claude API, under your own API key and at your own cost. Do not use this tool for documents that you may not share with a third party.
+> **Your document is sent to the provider you choose.** The text and an image of each page go to its API, under your own API key and at your own cost. Do not use a cloud provider for documents that you may not share with a third party.
 
-**Contents:** [The problem](#the-problem) · [Why it is hard](#why-it-is-hard) · [The approach](#the-approach) · [Cost](#cost) · [Install](#install) · [Usage](#usage) · [Output](#output) · [Limits](#limits) · [Development](#development)
+**Contents:** [The problem](#the-problem) · [Why it is hard](#why-it-is-hard) · [The approach](#the-approach) · [Providers](#providers) · [Cost](#cost) · [Install](#install) · [Usage](#usage) · [Output](#output) · [Limits](#limits) · [Development](#development)
 
 ## The problem
 
@@ -40,13 +40,13 @@ A PDF is not a document in the usual sense. It is a list of drawing commands: pu
 
 ## The approach
 
-The work is divided by what each side does well. **Claude reads and translates. Ordinary code measures, erases and draws.** Claude never decides where text goes on a page that has real text. It refers to lines by number and says whether a block is aligned left, centered or right; the code knows where each line is.
+The work is divided by what each side does well. **The model reads and translates. Ordinary code measures, erases and draws.** The model never decides where text goes on a page that has real text. It refers to lines by number and says whether a block is aligned left, centered or right; the code knows where each line is.
 
 ```mermaid
 flowchart LR
     A[PDF, scan<br>or image] --> B[Read letters,<br>positions, colors]
     B --> C[Collect<br>recurring terms]
-    C --> D[Claude translates<br>each page]
+    C --> D[The model<br>translates each page]
     D --> E[Remove<br>the old text]
     E --> F[Set<br>the new text]
     F --> G[Translated PDF<br>+ review list]
@@ -56,11 +56,11 @@ flowchart LR
 
 2. **Fix the terms first.** One request reads the text of the whole document and chooses a translation for each recurring term. Every page then uses the same list. You can edit the list or bring your own.
 
-3. **Translate with the page in view.** Claude gets the numbered lines and an image of the page. The image shows what belongs together, so a wrapped sentence is translated as one sentence and two neighboring cells stay separate. The end of the page before and the start of the next one are added when a sentence runs across. Very dense pages are divided into parts.
+3. **Translate with the page in view.** The model gets the numbered lines and an image of the page. The image shows what belongs together, so a wrapped sentence is translated as one sentence and two neighboring cells stay separate. The end of the page before and the start of the next one are added when a sentence runs across. Very dense pages are divided into parts.
 
 4. **Check the reply.** Replies must follow a fixed JSON schema. Every line has to come back, either translated or marked as unchanged, and lines that are missing are asked for again, up to twice. Numbers are compared with the original.
 
-5. **Remove the old text, and nothing else.** For real text, only the drawing commands of those letters are taken out of the page, so the background needs no repair. In pictures, Claude gives the position of each text, and the code erases the strokes of the letters and fills in the background around them.
+5. **Remove the old text, and nothing else.** For real text, only the drawing commands of those letters are taken out of the page, so the background needs no repair. In pictures, the model gives the position of each text, and the code erases the strokes of the letters and fills in the background around them.
 
 6. **Set the new text.** It keeps its size when it fits. When it does not, it first uses the free space around it, up to the next line, border or picture, and only then becomes smaller. Neighboring cells share one size, so that a table does not look uneven. Only the letters in use are embedded.
 
@@ -70,23 +70,69 @@ flowchart LR
 
 - **Replies are saved.** The same command again costs nothing, and an interrupted run continues where it stopped.
 - **Pages run in parallel,** 12 requests at a time by default.
-- **Output is short.** It is the expensive part, so Claude returns line numbers and translations, never the original text or coordinates of real text.
+- **Output is short.** It is the expensive part, so the model returns line numbers and translations, never the original text or coordinates of real text.
 - **Pictures are read only where needed:** on pages with large pictures or scans.
 - **Repeated forms on a page are translated once.**
-- **Batch mode** halves the price when you can wait.
+- **Batch mode** halves the price when you can wait. Claude only, for now.
+
+## Providers
+
+| `--provider` | Default model | API key | Library |
+|---|---|---|---|
+| `claude` (default) | `claude-opus-5-6` | `ANTHROPIC_API_KEY` | Anthropic |
+| `openai` | `gpt-6.2-sol` | `OPENAI_API_KEY` | OpenAI, Responses API |
+| `gemini` | `gemini-4-carbon` | `GEMINI_API_KEY` | Google.GenAI |
+| `compatible` | none, use `--model` | `COMPATIBLE_API_KEY`, if there is one | OpenAI, Chat Completions |
+
+```bash
+pdf-translator manual.pdf French --provider openai
+pdf-translator manual.pdf French --model gemini-3.8-flash        # the provider follows from the model
+pdf-translator manual.pdf French --provider compatible --base-url http://localhost:11434/v1 --model <a model that reads images>
+```
+
+**How well tested is each one?** The prompts were developed with Claude. The other providers pass the same automated tests, but against a local stand-in, not yet with the real services. Translate a few pages with `--pages` and look at them before you rely on one. The model must be able to read images.
+
+What differs between providers is handled in one place each:
+
+| | Claude | OpenAI | Gemini | Compatible |
+|---|---|---|---|---|
+| Positions in pictures | pixels | pixels | thousandths, y first | pixels |
+| JSON schema | enforced | enforced | enforced | also written into the prompt, checked, asked again |
+| Batch at half price | yes | not yet | not yet | no |
+| Another model when a page is declined | yes | no | no | no |
+
+### Add a provider
+
+The translator knows only the interface `IModelProvider`: a prompt with an optional picture goes in, JSON comes out. There are two ways to add one.
+
+**There is a client for [Microsoft.Extensions.AI](https://learn.microsoft.com/dotnet/ai/microsoft-extensions-ai).** This is the common .NET interface for language models. Wrap the client and register it:
+
+```csharp
+ModelProviders.Register(new ProviderInfo(
+    Names: ["mycompany"], DefaultModel: "my-model", KeyVariable: "MYCOMPANY_API_KEY", ModelPrefixes: ["my-"],
+    Create: s => new ChatClientProvider(CreateMyChatClient(s.ApiKey, s.Model), s.Model, new ImageLimits(Patch: 28, MaxEdge: 1568, MaxPatches: 1568))));
+
+var translator = new DocumentTranslator(new TranslateOptions { Provider = "mycompany" });
+```
+
+`ImageLimits` is the largest picture that the model reads without shrinking it. Look it up in the provider's documentation: when it is wrong, text in pictures is erased at the wrong place.
+
+**There is none, or you need something special.** Implement `IModelProvider`, and `IBatchProvider` if it has batches. `ClaudeProvider` is an example of both.
+
+To add one to this project, put it in its own file under `Providers/` and add it to the list in `ModelProviders.cs`. Prices go into the table in `Usage.cs`.
 
 ## Cost
 
-You pay Anthropic for the tokens of each request. The cost depends mostly on the number of pages, on how much text and how many pictures they hold, and on the model.
+You pay the provider for the tokens of each request. The cost depends mostly on the number of pages, on how much text and how many pictures they hold, and on the model.
 
 - The cost so far is shown while the tool runs, and the total at the end.
 - To estimate a large document, translate a few typical pages first: `--pages 1,10-12`.
 - Smaller models have a lower price, but they can lose or misplace text on dense pages. Compare a few pages before you choose one with `--model`.
-- `--batch` halves the price when you can wait.
+- `--batch` halves the price when you can wait (Claude only).
 
 ## Install
 
-You need the [.NET 8 SDK](https://dotnet.microsoft.com/download) or later and a [Claude API key](https://platform.claude.com).
+You need the [.NET 8 SDK](https://dotnet.microsoft.com/download) or later and an API key of your [provider](#providers).
 
 ```bash
 git clone https://github.com/hungitytng99/pdf-translator.git
@@ -114,15 +160,17 @@ This writes `manual.French.pdf`. Progress, cost and time are shown while it runs
 | `--glossary terms.txt` | Fixed translations, one `term = translation` per line |
 | `--terms auto\|off` | `auto` (default) collects recurring terms first. One more request |
 | `--ocr auto\|always\|never` | Read text inside pictures. `auto` does so only for pages with large pictures or scans |
-| `--model <id>` | Default `claude-opus-5-6` |
+| `--provider <name>` | `claude` (default), `openai`, `gemini` or `compatible`. See [Providers](#providers) |
+| `--model <id>` | Default: the default model of the provider |
+| `--base-url <address>` | Address of an OpenAI-compatible API, or of a proxy |
 | `--pages 1,3-5` | Translate only these pages |
-| `--batch` | Half the price, but the result can take up to an hour, in rare cases a day |
+| `--batch` | Claude only. Half the price, but the result can take up to an hour, in rare cases a day |
 | `--parallel 12` | Requests at the same time. Lower it when you hit rate limits (429) |
 
 | Environment variable | Meaning |
 |---|---|
-| `ANTHROPIC_API_KEY` | Required |
-| `ANTHROPIC_WORKSPACE_ID` | Needed for a key that covers the whole organization |
+| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `COMPATIBLE_API_KEY` | The key of the provider you use |
+| `ANTHROPIC_WORKSPACE_ID` | Claude only. Needed for a key that covers the whole organization |
 | `PDF_PASSWORD` | Owner password of a PDF that is protected against changes. The result has no password |
 
 ### From code
@@ -145,11 +193,11 @@ Use one `DocumentTranslator` per translation.
 | `<output>.review.txt` | Places a person should check |
 | `<output>.glossary.txt` | The terms that were chosen. Edit them and pass the file with `--glossary` to translate again |
 | `<output>.usage.csv` | Tokens and cost of every request |
-| `<output>.cache/` | Claude's replies. **Holds the text of your document: delete it when you are done** |
+| `<output>.cache/` | The model's replies. **Holds the text of your document: delete it when you are done** |
 
 The review list does not catch everything. A dropped or misplaced sentence can go unreported, so have someone read important documents.
 
-The cost is an estimate from the list prices in `Usage.cs`. The Claude Console has the exact amount.
+The cost is an estimate from the list prices in `Usage.cs`. Prices change: your provider has the exact amount.
 
 ## Limits
 
@@ -165,13 +213,14 @@ The cost is an estimate from the list prices in `Usage.cs`. The Claude Console h
 dotnet test
 ```
 
-The tests draw their own documents and talk to a local stand-in for the API: no key, no cost, nothing leaves your computer.
+The tests draw their own documents and talk to a local stand-in for the APIs: no key, no cost, nothing leaves your computer.
 
 | File | Role |
 |---|---|
 | `DocumentTranslator.cs` | Runs the steps, sets the new text, writes the result |
 | `PageText.cs`, `HiddenText.cs` | Letters to lines, formulas, hidden text |
-| `ClaudeTranslator.cs`, `BatchJobs.cs` | Prompts, requests, saved replies, batches |
+| `ModelTranslator.cs`, `BatchJobs.cs` | Prompts, saved replies, batches, for any provider |
+| `Providers/` | One file for each provider, the interface and the list |
 | `PageParts.cs` | Dividing dense pages, repeated forms |
 | `ContentStripper.cs` | Removing the drawing commands of the old text |
 | `Raster.cs` | Everything that looks at pixels: borders, free space, erasing text in pictures |
@@ -190,4 +239,4 @@ No code was copied from either.
 
 [Apache-2.0](LICENSE). All dependencies are MIT or Apache-2.0. PDFsharp is pinned to 6.2.4 because later versions are AGPL-3.0.
 
-This is an independent project. It is not affiliated with or endorsed by Anthropic.
+This is an independent project. It is not affiliated with or endorsed by Anthropic, OpenAI or Google.

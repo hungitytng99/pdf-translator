@@ -42,7 +42,7 @@ static class PageText
     /// A picture from a symbol font without a character code. It means nothing as text, so it stays on the page as it is.
     static bool IsSymbol(Letter l) => l.Value.Length > 0 && l.Value.All(c => c is >= '\uE000' and <= '\uF8FF' or '\uFFFD' || c < ' ' && !char.IsWhiteSpace(c));
 
-    /// Set in place of a letter whose character code the file does not explain. Claude reads it from the picture.
+    /// Set in place of a letter whose character code the file does not explain. The model reads it from the picture.
     public const char Unknown = '\uFFFD';
 
     /// Text operators whose letters mostly have no character code: only their picture can be read.

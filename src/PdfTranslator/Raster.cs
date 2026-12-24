@@ -330,7 +330,7 @@ sealed class Raster(SKBitmap bitmap, float scale)
     public sealed record Erased(SKRect Ink, SKColor Color, SKBitmap Patch, SKRect PatchRect, bool Plain);
 
     /// <summary>
-    /// Erases one line of text found by Claude. The model's box is only approximately tight, so the exact extent comes
+    /// Erases one line of text found by the model. The model's box is only approximately tight, so the exact extent comes
     /// from the pixels: connected shapes inside the box are letters, shapes that continue outside it are drawing lines and stay.
     /// </summary>
     /// <param name="block">all lines of the same text: letters of tight lines can touch each other</param>

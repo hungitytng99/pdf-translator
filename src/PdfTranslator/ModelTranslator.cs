@@ -1,11 +1,7 @@
 using System.Collections.Concurrent;
-using Anthropic.Core;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using Anthropic;
-using Anthropic.Helpers;
-using Anthropic.Models.Beta.Messages;
 using SkiaSharp;
 
 namespace PdfTranslator;
@@ -20,30 +16,11 @@ sealed record Title(int I, string T);
 sealed record TitleReply(Title[] Titles);
 sealed record TermReply(Term[] Terms, Term[]? Labels = null);
 
-/// <summary>All calls to Claude. Replies are cached on disk, so a rerun after a crash or a layout change costs nothing.</summary>
-sealed class ClaudeTranslator(TranslateOptions options, string language, string cacheDir, UsageReport usage, AnthropicClient client, BatchJobs jobs)
+/// <summary>All prompts, for any provider. Replies are cached on disk, so a rerun after a crash or a layout change costs nothing.</summary>
+sealed class ModelTranslator(TranslateOptions options, string language, string cacheDir, UsageReport usage, IModelProvider provider, BatchJobs jobs)
 {
-    readonly AnthropicClient _client = client;
     static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
-
-    const int Retries = 6; // 429 and 5xx. Many calls start at once, so the rate limit may ask for a pause.
-
-    public static AnthropicClient CreateClient(TranslateOptions options)
-    {
-        static string? Clean(string? s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
-        string key = Clean(options.ApiKey) ?? Clean(Environment.GetEnvironmentVariable("ANTHROPIC_API_KEY"))
-            ?? throw new TranslationException("No API key. Set ANTHROPIC_API_KEY.");
-        string? workspace = Clean(options.WorkspaceId) ?? Clean(Environment.GetEnvironmentVariable("ANTHROPIC_WORKSPACE_ID"));
-        // Required for an organization-wide key. For a key that belongs to one workspace it is optional and must match.
-        return workspace is null
-            ? new AnthropicClient(new ClientOptions { ApiKey = key, MaxRetries = Retries })
-            : new AnthropicClient(new ClientOptions
-            {
-                ApiKey = key,
-                MaxRetries = Retries,
-                ExtraHeaders = new Dictionary<string, string> { ["anthropic-workspace-id"] = workspace },
-            });
-    }
+    static readonly JsonSerializerOptions Readable = new(Json) { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
     /// Recurring terms with one fixed translation, shared by all pages. Set before the pages are translated.
     public IReadOnlyList<Term> Terms { get; set; } = [];
@@ -110,22 +87,44 @@ sealed class ClaudeTranslator(TranslateOptions options, string language, string 
             ]), batch, ct);
 
     /// <param name="top">where this strip starts on the page, in pixels: the boxes of the reply count from the top of the page</param>
-    public Task<ImageReply> TranslateImageAsync(int page, SKBitmap background, int top, string part, CancellationToken ct) =>
-        AskAsync<ImageWire, ImageReply>($"page-{page:000}-image{part}", background, $"""
-            This {background.Width}x{background.Height} px image is {(part == "" ? "a page" : "a strip of a page")} whose selectable text was already removed. Find the text that is still visible: it is part of pictures, diagrams or a scan.
+    public Task<ImageReply> TranslateImageAsync(int page, SKBitmap background, int top, string part, CancellationToken ct)
+    {
+        using var smaller = Shrink(background);
+        var sent = smaller ?? background;
+        var (width, height) = (sent.Width, sent.Height);
+        bool pixels = provider.Boxes == BoxFormat.Pixels;
+        float kx = (float)background.Width / (pixels ? width : 1000), ky = (float)background.Height / (pixels ? height : 1000);
+        PixelBox Box(int[] b)
+        {
+            var (x1, y1, x2, y2) = pixels ? (b[0], b[1], b[2], b[3]) : (b[1], b[0], b[3], b[2]);
+            return new(x1 * kx, y1 * ky + top, x2 * kx, y2 * ky + top);
+        }
+        // The request is built, picture included, before this returns: the caller may dispose the picture.
+        return AskAsync<ImageWire, ImageReply>($"page-{page:000}-image{part}", sent, $"""
+            This {width}x{height} px image is {(part == "" ? "a page" : "a strip of a page")} whose selectable text was already removed. Find the text that is still visible: it is part of pictures, diagrams or a scan.
             Return one item per block that reads as a unit (label, paragraph, table cell, list entry). Leave out text that stays unchanged. For each give:
-            - b: one tight box [x1,y1,x2,y2] per visual line, in absolute pixels of this image, covering only the text you translate, accents included
+            - b: one tight box {(pixels ? "[x1,y1,x2,y2] per visual line, in absolute pixels of this image" : "[ymin,xmin,ymax,xmax] per visual line, normalized to 0-1000")}, covering only the text you translate, accents included
             - s: the original text
             - t: the translation
             - a: how it is aligned, l(eft), c(enter) or r(ight)
             - w: true when it is bold
             Skip text that is too blurred to read with confidence. Return an empty list when there is no text.
-            """, ImageSchema, r => new(r.Items.Select(i => new ImageItem(
-                i.B.Where(b => b.Length == 4).Select(b => new PixelBox(b[0], b[1] + top, b[2], b[3] + top)).ToArray(), i.S, i.T, Side(i.A), i.W)).ToArray()), true, ct);
+            """, ImageSchema, r => new(r.Items.Select(i => new ImageItem(i.B.Where(b => b.Length == 4).Select(Box).ToArray(), i.S, i.T, Side(i.A), i.W)).ToArray()), true, ct);
+    }
+
+    /// Null when the picture is small enough. A model that shrinks it by itself would give positions in a picture we do not know.
+    SKBitmap? Shrink(SKBitmap picture)
+    {
+        if (provider.Images.Fits(picture.Width, picture.Height)) return null;
+        int width = picture.Width;
+        int Height() => Math.Max(1, (int)MathF.Round((float)width * picture.Height / picture.Width));
+        do width -= 4; while (width > 4 && !provider.Images.Fits(width, Height()));
+        return picture.Resize(new SKImageInfo(width, Height()), new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear));
+    }
 
     static string Side(string a) => a switch { "c" => "center", "r" => "right", _ => "left" };
 
-    // The replies as Claude writes them. Output is the expensive part, so the names are short; the cache on disk uses the readable records above.
+    // The replies as the model writes them. Output is the expensive part, so the names are short; the cache on disk uses the readable records above.
     sealed record TextWire(int[] Keep, BlockWire[] Blocks);
     sealed record BlockWire(int[] L, string A, string T);
     sealed record ImageWire(ItemWire[] Items);
@@ -136,56 +135,40 @@ sealed class ClaudeTranslator(TranslateOptions options, string language, string 
 
     async Task<T> AskAsync<TWire, T>(string name, SKBitmap? image, string prompt, string schema, Func<TWire, T> read, bool batch, CancellationToken ct)
     {
-        using var png = image?.Encode(SKEncodedImageFormat.Png, 100);
-        string data = png is null ? "" : Convert.ToBase64String(png.Span);
+        using var encoded = image?.Encode(SKEncodedImageFormat.Png, 100);
+        byte[]? png = encoded?.ToArray();
         string key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
-            string.Join('\0', options.Model, SystemPrompt, prompt, schema, data))))[..12].ToLowerInvariant();
+            string.Join('\0', provider.Model, SystemPrompt, prompt, schema, png is null ? "" : Convert.ToBase64String(png)))))[..12].ToLowerInvariant();
         string id = $"{name}-{key}", cacheFile = Path.Combine(cacheDir, id + ".json");
         if (File.Exists(cacheFile))
         {
             usage.AddCached();
             return JsonSerializer.Deserialize<T>(await File.ReadAllTextAsync(cacheFile, ct), Json)!;
         }
+        var request = new ModelRequest(id, name, SystemPrompt, prompt, png, schema);
 
-        var content = new List<BetaContentBlockParam>();
-        if (image != null) content.Add(new BetaImageBlockParam { Source = new BetaBase64ImageSource { Data = data, MediaType = MediaType.ImagePng } });
-        content.Add(new BetaTextBlockParam { Text = prompt });
-        var system = new List<BetaTextBlockParam> { new() { Text = SystemPrompt, CacheControl = new BetaCacheControlEphemeral() } };
-        var output = new BetaOutputConfig
+        // Null when the reply does not have the agreed form. Not every provider enforces the schema.
+        async Task<(bool Ok, T? Value)> Store(ModelReply reply)
         {
-            Effort = Effort.Medium,
-            Format = new BetaJsonOutputFormat { Schema = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(schema)! },
-        };
-        List<BetaMessageParam> messages = [new BetaUserMessageParam { Content = content }];
-
-        async Task<T> Store(BetaMessage message)
-        {
-            string text = message.Content.Select(b => b.Value).OfType<BetaTextBlock>().Last().Text;
-            var reply = read(JsonSerializer.Deserialize<TWire>(text, Json)!);
+            T value;
+            try { value = read(JsonSerializer.Deserialize<TWire>(Bare(reply.Text), Json)!); }
+            catch (Exception e) when (e is JsonException or NullReferenceException or ArgumentNullException) { return (false, default); }
             Directory.CreateDirectory(cacheDir);
-            await File.WriteAllTextAsync(cacheFile, JsonSerializer.Serialize(reply, new JsonSerializerOptions(Json)
-                { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }), ct);
-            return reply;
+            await File.WriteAllTextAsync(cacheFile, JsonSerializer.Serialize(value, Readable), ct);
+            return (true, value);
         }
 
-        // Fallbacks do not exist in batches. What a batch declines, fails or leaves unfinished is asked again below at the normal price.
-        if (batch && await jobs.AskAsync(id, new() { Model = options.Model, MaxTokens = 64000, System = system, OutputConfig = output, Messages = messages }, ct) is { } batched)
+        void Record(ModelReply reply, bool batched)
         {
-            Record(name, batched, true);
-            if (batched.StopReason?.Raw() == "end_turn") return await Store(batched);
+            foreach (var u in reply.Usage) usage.Add(new ModelCall(DateTime.Now, name, u.Model, u.Input, u.CacheWrite, u.CacheRead, u.Output, batched));
         }
 
-        var request = new MessageCreateParams
+        // What a batch declines, fails or leaves unfinished is asked again below at the normal price.
+        if (batch && await jobs.AskAsync(request, ct) is { } early)
         {
-            Model = options.Model,
-            MaxTokens = 64000,
-            // If a safety classifier declines the page, the API retries it on a fallback model.
-            Betas = ["server-side-fallback-2026-07-01"],
-            Fallbacks = new Default(),
-            System = system,
-            OutputConfig = output,
-            Messages = messages,
-        };
+            Record(early, true);
+            if (early.End == ReplyEnd.Complete && await Store(early) is (true, var value)) return value!;
+        }
 
         // The system prompt is cached once the first reply starts. Calls sent before that would each pay for it in full.
         var mine = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -196,41 +179,21 @@ sealed class ClaudeTranslator(TranslateOptions options, string language, string 
         {
             for (int attempt = 1; ; attempt++)
             {
-                var message = await Watch(_client.Beta.Messages.CreateStreaming(request, ct), mine).Aggregate();
-                Record(name, message, false);
-                string? stop = message.StopReason?.Raw();
-                if (stop == "end_turn") return await Store(message);
-                if (stop != "schema_enforcement_failed" || attempt == 3)
-                    throw new TranslationException($"{name}: Claude stopped with '{stop}'.");
+                var reply = await provider.AskAsync(request, () => mine.TrySetResult(), ct);
+                Record(reply, false);
+                if (reply.End == ReplyEnd.Complete && await Store(reply) is (true, var value)) return value!;
+                if (reply.End == ReplyEnd.Failed) throw new TranslationException($"{name}: {provider.Model} stopped with '{reply.Reason}'.");
+                if (attempt == 3) throw new TranslationException($"{name}: {provider.Model} did not reply in the agreed form, three times.");
             }
         }
         finally { mine.TrySetResult(); _slots.Release(); }
-
-        static async IAsyncEnumerable<BetaRawMessageStreamEvent> Watch(IAsyncEnumerable<BetaRawMessageStreamEvent> events, TaskCompletionSource started)
-        {
-            await foreach (var e in events) { started.TrySetResult(); yield return e; }
-        }
     }
 
-    // The top-level counts cover only the attempt that answered. When a fallback model ran, "iterations" lists every attempt.
-    // A declined attempt is not always billed and the reply does not say so. It is counted, so the estimate errs on the high side.
-    void Record(string name, BetaMessage message, bool batch)
+    /// Some models put JSON in a code block or write a sentence before it.
+    static string Bare(string text)
     {
-        void Add(string model, long input, long? write, long? read, long output) =>
-            usage.Add(new ModelCall(DateTime.Now, name, model, input, write ?? 0, read ?? 0, output, batch));
-
-        bool any = false;
-        foreach (var iteration in message.Usage.Iterations ?? [])
-        {
-            if (iteration.TryPickBetaMessageIterationUsage(out var m))
-                Add(m.Model?.Raw() ?? message.Model.Raw(), m.InputTokens, m.CacheCreationInputTokens, m.CacheReadInputTokens, m.OutputTokens);
-            else if (iteration.TryPickBetaFallbackMessageIterationUsage(out var f))
-                Add(f.Model?.Raw() ?? message.Model.Raw(), f.InputTokens, f.CacheCreationInputTokens, f.CacheReadInputTokens, f.OutputTokens);
-            else continue;
-            any = true;
-        }
-        if (!any)
-            Add(message.Model.Raw(), message.Usage.InputTokens, message.Usage.CacheCreationInputTokens, message.Usage.CacheReadInputTokens, message.Usage.OutputTokens);
+        int from = text.IndexOf('{'), to = text.LastIndexOf('}');
+        return from > 0 && to > from ? text[from..(to + 1)] : text;
     }
 
     const string TextSchema = """

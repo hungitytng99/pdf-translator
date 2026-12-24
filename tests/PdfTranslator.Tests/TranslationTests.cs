@@ -8,16 +8,11 @@ namespace PdfTranslator.Tests;
 
 public sealed class TranslationTests : IDisposable
 {
-    readonly FakeClaude _claude = new();
+    readonly FakeModels _claude = new();
     readonly string _folder = Directory.CreateTempSubdirectory("pdf-translator-").FullName;
     readonly ITestOutputHelper _log;
 
-    public TranslationTests(ITestOutputHelper log)
-    {
-        _log = log;
-        Environment.SetEnvironmentVariable("ANTHROPIC_BASE_URL", _claude.Url); // xunit runs the tests of one class one after another
-        Environment.SetEnvironmentVariable("ANTHROPIC_WORKSPACE_ID", null);
-    }
+    public TranslationTests(ITestOutputHelper log) => _log = log;
 
     public void Dispose() { _claude.Dispose(); Directory.Delete(_folder, true); }
 
@@ -25,7 +20,7 @@ public sealed class TranslationTests : IDisposable
 
     TranslateOptions Options(Action<TranslateOptions>? change = null)
     {
-        var options = new TranslateOptions { ApiKey = "fake-key", BatchPollSeconds = 1, Log = _log.WriteLine };
+        var options = new TranslateOptions { ApiKey = "fake-key", BaseUrl = _claude.Url, BatchPollSeconds = 1, Log = _log.WriteLine };
         change?.Invoke(options);
         return options;
     }
@@ -98,7 +93,7 @@ public sealed class TranslationTests : IDisposable
     [Fact]
     public async Task Shapes_joined_scripts()
     {
-        _claude.Reply = r => r.Kind == "text" ? FakeClaude.Translate(FakeClaude.Lines(r.Prompt), t => t.StartsWith("Consignes") ? "تعليمات السلامة" : t) : null;
+        _claude.Reply = r => r.Kind == "text" ? FakeModels.Translate(FakeModels.Lines(r.Prompt), t => t.StartsWith("Consignes") ? "تعليمات السلامة" : t) : null;
         await new DocumentTranslator(Options()).TranslateAsync(Samples.Pdf(_folder), "Arabic", Out);
         Assert.Contains(Pages(Out)[0], c => c is >= '\u0600' and <= '\u06FF' or >= '\uFB50' and <= '\uFEFC');
     }
@@ -134,9 +129,9 @@ public sealed class TranslationTests : IDisposable
         int left = 0;
         _claude.Reply = r =>
         {
-            var lines = FakeClaude.Lines(r.Prompt);
+            var lines = FakeModels.Lines(r.Prompt);
             if (r.Kind != "text" || !lines.Any(l => l.Text.StartsWith("Tighten")) || Interlocked.Increment(ref left) > 1) return null;
-            return FakeClaude.Translate(lines.Where(l => !l.Text.StartsWith("Tighten")));
+            return FakeModels.Translate(lines.Where(l => !l.Text.StartsWith("Tighten")));
         };
         await Translate(Samples.Pdf(_folder));
         Assert.True(left > 1);
@@ -146,7 +141,7 @@ public sealed class TranslationTests : IDisposable
     [Fact]
     public async Task Reports_a_number_that_changed()
     {
-        _claude.Reply = r => r.Kind == "text" ? FakeClaude.Translate(FakeClaude.Lines(r.Prompt), t => t.Replace("25", "52")) : null;
+        _claude.Reply = r => r.Kind == "text" ? FakeModels.Translate(FakeModels.Lines(r.Prompt), t => t.Replace("25", "52")) : null;
         var result = await Translate(Samples.Pdf(_folder));
         Assert.Contains(result.Warnings, w => w.Contains("different numbers"));
         Assert.True(File.Exists(Out + ".review.txt"));

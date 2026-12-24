@@ -13,8 +13,8 @@
     <PackageId>pdf-translator</PackageId>
     <Version>0.1.0</Version>
     <Authors>Henry Tran</Authors>
-    <Description>Translate PDFs and scans with Claude and keep the page layout: tables, colors, drawings and text inside pictures.</Description>
-    <PackageTags>pdf;translation;claude;ocr;layout;cli</PackageTags>
+    <Description>Translate PDFs and scans with Claude, GPT, Gemini or other models and keep the page layout: tables, colors, drawings and text inside pictures.</Description>
+    <PackageTags>pdf;translation;claude;openai;gemini;ocr;layout;cli</PackageTags>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
@@ -23,6 +23,8 @@
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Anthropic" Version="13.25.0" />
+    <PackageReference Include="Google.GenAI" Version="2.7.0" />
+    <PackageReference Include="Microsoft.Extensions.AI.OpenAI" Version="11.1.0" />
     <PackageReference Include="PdfPig" Version="0.1.16" />
     <!-- Exact pin: PDFsharp 6.5+ is AGPL-3.0, 6.2.4 is the last MIT release line. -->
     <PackageReference Include="PDFsharp" Version="[6.2.4]" />

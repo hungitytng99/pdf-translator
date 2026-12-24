@@ -7,10 +7,10 @@ using System.Text.RegularExpressions;
 
 namespace PdfTranslator.Tests;
 
-/// A local stand-in for the Claude API: answers from a word list, so the tests cost nothing and send nothing.
-sealed partial class FakeClaude : IDisposable
+/// A local stand-in for the APIs of all providers: answers from a word list, so the tests cost nothing and send nothing.
+sealed partial class FakeModels : IDisposable
 {
-    public sealed record Request(string Kind, string Prompt, JsonElement Body, bool Batched);
+    public sealed record Request(string Kind, string Prompt, JsonElement Body, bool Batched, string Path = "", string? Key = null);
     public sealed record Line(int Id, string Text);
 
     readonly HttpListener _http = new();
@@ -22,7 +22,7 @@ sealed partial class FakeClaude : IDisposable
     public Func<Request, object?> Reply { get; set; } = _ => null;
     public string StopReason { get; set; } = "end_turn";
 
-    public FakeClaude()
+    public FakeModels()
     {
         var probe = new TcpListener(IPAddress.Loopback, 0);
         probe.Start();
@@ -59,14 +59,32 @@ sealed partial class FakeClaude : IDisposable
         };
     }
 
-    string Answer(JsonElement body, bool batched)
+    /// The user's prompt is the last text that holds one, wherever the API puts it.
+    static string PromptOf(JsonElement body)
     {
-        string prompt = body.GetProperty("messages")[0].GetProperty("content").EnumerateArray().Last().GetProperty("text").GetString()!;
+        var texts = new List<string>();
+        void Walk(JsonElement e)
+        {
+            if (e.ValueKind == JsonValueKind.Array) foreach (var x in e.EnumerateArray()) Walk(x);
+            else if (e.ValueKind == JsonValueKind.Object)
+                foreach (var x in e.EnumerateObject())
+                    if (x is { Name: "text" or "content", Value.ValueKind: JsonValueKind.String }) texts.Add(x.Value.GetString()!);
+                    else Walk(x.Value);
+        }
+        foreach (string name in new[] { "messages", "input", "contents" })
+            if (body.TryGetProperty(name, out var part)) Walk(part);
+        return texts.Last();
+    }
+
+    string Answer(JsonElement body, bool batched, string path = "", string? key = null)
+    {
+        string prompt = PromptOf(body);
         string kind = prompt.Contains("title and the bookmarks") ? "titles" : prompt.Contains("distinct text lines") ? "terms"
             : prompt.Contains("Text lines, one per row") ? "text" : "image";
-        var request = new Request(kind, prompt, body, batched);
+        var request = new Request(kind, prompt, body, batched, path, key);
         Requests.Enqueue(request);
-        return JsonSerializer.Serialize(Reply(request) ?? kind switch
+        var reply = Reply(request);
+        return reply as string ?? JsonSerializer.Serialize(reply ?? kind switch
         {
             "titles" => new { titles = Array.Empty<object>() },
             "terms" => new { terms = Array.Empty<object>(), labels = Array.Empty<object>() },
@@ -90,6 +108,10 @@ sealed partial class FakeClaude : IDisposable
             if (method == "POST")
             {
                 var body = JsonDocument.Parse(new StreamReader(context.Request.InputStream, Encoding.UTF8).ReadToEnd()).RootElement;
+                string? key = context.Request.Headers["x-goog-api-key"] ?? context.Request.Headers["Authorization"];
+                if (path.EndsWith("/responses")) { OpenAI(context, body, Answer(body, false, path, key)); return; }
+                if (path.EndsWith("/chat/completions")) { Chat(context, body, Answer(body, false, path, key)); return; }
+                if (path.EndsWith(":streamGenerateContent")) { Gemini(context, Answer(body, false, path, key)); return; }
                 if (!path.EndsWith("/batches")) { Stream(context, body); return; }
                 string id = $"msgbatch_{_batches.Count + 1}";
                 _batches[id] = body.GetProperty("requests");
@@ -132,6 +154,48 @@ sealed partial class FakeClaude : IDisposable
         Event("message_stop", new { type = "message_stop" });
         Send(context, "text/event-stream", sse.ToString());
     }
+
+    static string Data(object data) => $"data: {JsonSerializer.Serialize(data)}\n\n";
+
+    /// OpenAI's Responses API.
+    void OpenAI(HttpListenerContext context, JsonElement body, string text)
+    {
+        string? model = body.GetProperty("model").GetString();
+        object Response(string status, object[] output, object? usage) => new
+        {
+            id = "resp_1", @object = "response", created_at = 1, status, model, output, usage, error = (object?)null, instructions = (string?)null, metadata = new { },
+            incomplete_details = status == "incomplete" ? new { reason = "content_filter" } : null, parallel_tool_calls = true, tools = Array.Empty<object>(), tool_choice = "auto", temperature = 1, top_p = 1,
+        };
+        object Item(string status, object[] content) => new { id = "msg_1", type = "message", role = "assistant", status, content };
+        object[] full = [new { type = "output_text", text, annotations = Array.Empty<object>() }];
+        bool ok = StopReason == "end_turn";
+        var usage = new { input_tokens = 1000, input_tokens_details = new { cached_tokens = 400 }, output_tokens = 100, output_tokens_details = new { reasoning_tokens = 30 }, total_tokens = 1100 };
+        string last = ok ? "response.completed" : "response.incomplete";
+        Send(context, "text/event-stream",
+            Data(new { type = "response.created", sequence_number = 0, response = Response("in_progress", [], null) }) +
+            Data(new { type = "response.output_item.added", sequence_number = 1, output_index = 0, item = Item("in_progress", []) }) +
+            Data(new { type = "response.output_text.delta", sequence_number = 2, item_id = "msg_1", output_index = 0, content_index = 0, delta = text, logprobs = Array.Empty<object>() }) +
+            Data(new { type = "response.output_item.done", sequence_number = 3, output_index = 0, item = Item("completed", full) }) +
+            Data(new { type = last, sequence_number = 4, response = Response(ok ? "completed" : "incomplete", [Item("completed", full)], usage) }));
+    }
+
+    /// The Chat Completions format that many services share.
+    void Chat(HttpListenerContext context, JsonElement body, string text)
+    {
+        string? model = body.GetProperty("model").GetString();
+        object Chunk(object[] choices, object? usage = null) => new { id = "chat_1", @object = "chat.completion.chunk", created = 1, model, choices, usage };
+        Send(context, "text/event-stream",
+            Data(Chunk([new { index = 0, delta = new { role = "assistant", content = text }, finish_reason = (string?)null }])) +
+            Data(Chunk([new { index = 0, delta = new { }, finish_reason = StopReason == "end_turn" ? "stop" : "content_filter" }])) +
+            Data(Chunk([], new { prompt_tokens = 1000, completion_tokens = 100, total_tokens = 1100 })) + "data: [DONE]\n\n");
+    }
+
+    void Gemini(HttpListenerContext context, string text) => Send(context, "text/event-stream", Data(new
+    {
+        candidates = new[] { new { index = 0, content = new { role = "model", parts = new[] { new { text } } }, finishReason = StopReason == "end_turn" ? "STOP" : "SAFETY" } },
+        usageMetadata = new { promptTokenCount = 1000, cachedContentTokenCount = 400, candidatesTokenCount = 70, thoughtsTokenCount = 30, totalTokenCount = 1100 },
+        modelVersion = "gemini-test",
+    }));
 
     static void Json(HttpListenerContext context, object data, int status = 200) => Send(context, "application/json", JsonSerializer.Serialize(data), status);
 
