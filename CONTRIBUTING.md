@@ -63,6 +63,7 @@ src/PdfTranslator/        the library
   Reporting/              progress, cost, review list
 src/PdfTranslator.Cli/    the command line tool: options and messages only
 tests/                    tests for both
+docs/                     pictures for the README
 Directory.Build.props     version and settings of all projects
 Directory.Packages.props  versions of all packages
 ```

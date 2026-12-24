@@ -2,6 +2,10 @@
 
 Translate a PDF, a scan or an image into another language and get back a PDF that looks like the original. Tables, colors, drawings, links and bookmarks stay where they are, and text inside pictures is translated too.
 
+![A maintenance sheet in English, and the same sheet in French: the table, the colors, the link and the labels in the drawing are in the same places](docs/before-after.png)
+
+<sub>A sample sheet that was drawn for this page. The page on the right is the unedited output of the tool. To make it without an API key, the French text was written by hand and fed in where the model's reply goes: the picture shows the layout, not the quality of a translation.</sub>
+
 It is a .NET command line tool and library. The translation is done by a language model of your choice: [Claude](https://platform.claude.com), [GPT](https://platform.openai.com), [Gemini](https://ai.google.dev), or anything with an OpenAI-compatible API, including models on your own computer.
 
 ```bash
