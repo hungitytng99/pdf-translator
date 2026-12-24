@@ -17,12 +17,31 @@ sealed partial class StandInModel(StandInModel.Rule rule, IReadOnlyList<string>?
         Sentences,
     }
 
-    public string Model => "stand-in";
+    public string Model { get; init; } = "stand-in";
     public ImageLimits Images { get; } = new(28, 2576, 4784);
     public BoxFormat Boxes => BoxFormat.Pixels;
 
     /// Requests that the model declines, by their name ("page-002-text").
     public Func<string, bool> Refuses { get; set; } = _ => false;
+
+    /// The names of all requests it got, like "page-002-text".
+    public System.Collections.Concurrent.ConcurrentQueue<string> Asked { get; } = new();
+
+    /// All requests it got, with what they asked.
+    public System.Collections.Concurrent.ConcurrentQueue<(string Name, string Prompt)> Prompts { get; } = new();
+
+    /// How many lines of a page a request has.
+    public static int Rows(string prompt) => Row().Matches(prompt).Count;
+    public static IEnumerable<string> RowTexts(string prompt) => Row().Matches(prompt).Select(m => m.Groups[2].Value);
+
+    /// Its answer when it is asked whether the picture of a page has text to translate.
+    public bool SeesText { get; set; } = true;
+
+    /// Says of every line that it stays as it is, for a model that does not do the work.
+    public bool KeepsEverything { get; set; }
+
+    /// Changes every translation before it is sent, for a model that makes mistakes.
+    public Func<string, string> Mistake { get; set; } = text => text;
 
     [GeneratedRegex(@"^(\d+) \[[-\d,]+\](?: turned -?[\d.]+)? s\d+ (.*)$", RegexOptions.Multiline)] private static partial Regex Row();
     [GeneratedRegex(@"<f(\d+)>.*?</f\1>")] private static partial Regex Formula();
@@ -32,6 +51,8 @@ sealed partial class StandInModel(StandInModel.Rule rule, IReadOnlyList<string>?
     public Task<ModelReply> AskAsync(ModelRequest request, Action started, CancellationToken ct)
     {
         started();
+        Asked.Enqueue(request.Name);
+        Prompts.Enqueue((request.Name, request.Prompt));
         return Task.FromResult(Refuses(request.Name)
             ? new ModelReply("", ReplyEnd.Failed, "refusal", [])
             : new ModelReply(JsonSerializer.Serialize(Answer(request)), ReplyEnd.Complete, "end_turn", []));
@@ -42,6 +63,7 @@ sealed partial class StandInModel(StandInModel.Rule rule, IReadOnlyList<string>?
         if (request.Name == "terms") return new { terms = Array.Empty<object>(), labels = Array.Empty<object>() };
         if (request.Name == "titles") return new { titles = Array.Empty<object>() };
         if (request.Name.Contains("-image")) return new { items = Array.Empty<object>() };
+        if (request.Name.EndsWith("-look")) return new { text = SeesText };
 
         var lines = Row().Matches(request.Prompt).Select(m => (Id: int.Parse(m.Groups[1].Value), Text: m.Groups[2].Value.TrimEnd('\r'))).ToList();
         string? New(string text) => rule switch
@@ -51,11 +73,11 @@ sealed partial class StandInModel(StandInModel.Rule rule, IReadOnlyList<string>?
             Rule.Unchanged => Formula().Replace(text, "<f$1/>"),
             _ => Longer(text),
         };
-        var set = lines.Select(l => (l.Id, Text: New(l.Text))).ToList();
+        var set = lines.Select(l => (l.Id, Text: KeepsEverything ? null : New(l.Text))).ToList();
         return new
         {
             keep = set.Where(l => l.Text is null).Select(l => l.Id),
-            blocks = set.Where(l => l.Text is not null).Select(l => new { l = new[] { l.Id }, a = "l", t = l.Text }),
+            blocks = set.Where(l => l.Text is not null).Select(l => new { l = new[] { l.Id }, a = "l", t = Mistake(l.Text!) }),
         };
     }
 

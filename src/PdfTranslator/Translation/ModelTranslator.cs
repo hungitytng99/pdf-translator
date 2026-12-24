@@ -7,8 +7,13 @@ using SkiaSharp;
 namespace PdfTranslator;
 
 /// <summary>All prompts, for any provider. Replies are cached on disk, so a rerun after a crash or a layout change costs nothing.</summary>
-sealed class ModelTranslator(TranslateOptions options, string language, string cacheDir, UsageReport usage, IModelProvider provider, BatchJobs jobs)
+/// <param name="cheap">a cheaper model that goes first where the main one is not needed, or null</param>
+sealed class ModelTranslator(TranslateOptions options, string language, string cacheDir, UsageReport usage, IModelProvider provider, BatchJobs jobs, IModelProvider? cheap = null)
 {
+    public bool HasCheap => cheap is not null;
+    /// What the cheaper model saved and what it could not do, for the summary of the run.
+    public int PicturesWithoutText, DraftsKept, DraftsReplaced;
+
     static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
     static readonly JsonSerializerOptions Readable = new(Json) { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
@@ -51,18 +56,19 @@ sealed class ModelTranslator(TranslateOptions options, string language, string c
             <document>
             {text}
             </document>
-            """, TermSchema, r => r, false, ct);
+            """, TermSchema, r => r, false, provider, ct);
 
     /// Bookmarks and the document title. They are not on any page.
     public Task<TitleReply> TranslateTitlesAsync(IReadOnlyList<string> titles, CancellationToken ct) =>
         AskAsync<TitleReply, TitleReply>("titles", null, $"""
             These are the title and the bookmarks of a document, one per row: id text. They mostly repeat its headings. Translate them the way a heading is translated. Give every row that changes: i is its id, t the translation. Leave out rows that stay unchanged.
             {string.Join('\n', titles.Select((t, i) => $"{i} {t}"))}
-            """, TitleSchema, r => r, false, ct);
+            """, TitleSchema, r => r, false, provider, ct);
 
     /// <param name="before">end of the page before, when its last sentence runs on here</param><param name="after">start of the next page, likewise</param>
     /// <param name="part">names a request that holds only some lines of the page</param>
-    public Task<TextReply> TranslateTextAsync(int page, string lines, SKBitmap pageImage, string before, string after, string part, bool batch, CancellationToken ct) =>
+    /// <param name="draft">ask the cheaper model</param>
+    public Task<TextReply> TranslateTextAsync(int page, string lines, SKBitmap pageImage, string before, string after, string part, bool batch, CancellationToken ct, bool draft = false) =>
         AskAsync<TextWire, TextReply>($"page-{page:000}-text{part}", pageImage, $"""
             The image shows the page.{(part == "" ? "" : " Translate only the lines listed here; the rest of the page is handled separately.")} Text lines, one per row: id [left,top,right,bottom in points from the top left] style text
             {lines}
@@ -74,12 +80,12 @@ sealed class ModelTranslator(TranslateOptions options, string language, string c
             """, TextSchema, r => new([
                 .. r.Blocks.Where(b => !string.IsNullOrWhiteSpace(b.T)).Select(b => new TextBlockResult(b.L, Side(b.A), b.T)),
                 .. r.Keep.Concat(r.Blocks.Where(b => string.IsNullOrWhiteSpace(b.T)).SelectMany(b => b.L)).Select(id => new TextBlockResult([id], "left", "")),
-            ]), batch, ct);
+            ]), batch && !draft, draft ? cheap! : provider, ct);
 
     /// <param name="top">where this strip starts on the page, in pixels: the boxes of the reply count from the top of the page</param>
     public Task<ImageReply> TranslateImageAsync(int page, SKBitmap background, int top, string part, CancellationToken ct)
     {
-        using var smaller = Shrink(background);
+        using var smaller = Shrink(background, provider);
         var sent = smaller ?? background;
         var (width, height) = (sent.Width, sent.Height);
         bool pixels = provider.Boxes == BoxFormat.Pixels;
@@ -99,11 +105,32 @@ sealed class ModelTranslator(TranslateOptions options, string language, string c
             - a: how it is aligned, l(eft), c(enter) or r(ight)
             - w: true when it is bold
             Skip text that is too blurred to read with confidence. Return an empty list when there is no text.
-            """, ImageSchema, r => new(r.Items.Select(i => new ImageItem(i.B.Where(b => b.Length == 4).Select(Box).ToArray(), i.S, i.T, Side(i.A), i.W)).ToArray()), true, ct);
+            """, ImageSchema, r => new(r.Items.Select(i => new ImageItem(i.B.Where(b => b.Length == 4).Select(Box).ToArray(), i.S, i.T, Side(i.A), i.W)).ToArray()), true, provider, ct);
+    }
+
+    /// <summary>
+    /// The cheaper model looks whether the picture of a page has any text to translate. Many pictures have none, and finding the
+    /// positions of text is the most expensive request there is. True without a cheaper model, and when it gives no usable answer.
+    /// </summary>
+    public async Task<bool> PictureHasTextAsync(int page, SKBitmap background, CancellationToken ct)
+    {
+        if (cheap is null) return true;
+        using var smaller = Shrink(background, cheap);
+        try
+        {
+            bool text = await AskAsync<LookWire, bool>($"page-{page:000}-look", smaller ?? background, $"""
+                This image is a page whose selectable text was already removed. Look for text that is still visible: it is part of pictures, diagrams, screenshots, scans or handwriting.
+                Text that stays unchanged does not count: bare numbers and codes, brand names, logos, and text already in {language}.
+                text: true when the image has text that has to be translated into {language}, and also when you are not sure. false only when you are sure there is none.
+                """, LookSchema, r => r.Text, false, cheap, ct);
+            if (!text) Interlocked.Increment(ref PicturesWithoutText);
+            return text;
+        }
+        catch (TranslationException e) when (e.FromReply) { return true; }
     }
 
     /// Null when the picture is small enough. A model that shrinks it by itself would give positions in a picture we do not know.
-    SKBitmap? Shrink(SKBitmap picture)
+    static SKBitmap? Shrink(SKBitmap picture, IModelProvider provider)
     {
         if (provider.Images.Fits(picture.Width, picture.Height)) return null;
         int width = picture.Width;
@@ -119,11 +146,13 @@ sealed class ModelTranslator(TranslateOptions options, string language, string c
     sealed record BlockWire(int[] L, string A, string T);
     sealed record ImageWire(ItemWire[] Items);
     sealed record ItemWire(int[][] B, string S, string T, string A, bool W);
+    sealed record LookWire(bool Text);
 
     readonly SemaphoreSlim _slots = new(Math.Max(1, options.Parallelism));
     readonly ConcurrentDictionary<string, TaskCompletionSource> _warm = new();
 
-    async Task<T> AskAsync<TWire, T>(string name, SKBitmap? image, string prompt, string schema, Func<TWire, T> read, bool batch, CancellationToken ct)
+    /// <param name="provider">the model that is asked</param>
+    async Task<T> AskAsync<TWire, T>(string name, SKBitmap? image, string prompt, string schema, Func<TWire, T> read, bool batch, IModelProvider provider, CancellationToken ct)
     {
         byte[]? png;
         using (var encoded = image?.Encode(SKEncodedImageFormat.Png, 100)) png = encoded?.ToArray(); // not kept while the reply is awaited
@@ -162,7 +191,7 @@ sealed class ModelTranslator(TranslateOptions options, string language, string c
 
         // The system prompt is cached once the first reply starts. Calls sent before that would each pay for it in full.
         var mine = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var first = _warm.GetOrAdd(schema, mine);
+        var first = _warm.GetOrAdd(provider.Model + '\0' + schema, mine);
         if (first != mine) await first.Task.WaitAsync(ct);
         await _slots.WaitAsync(ct);
         try
@@ -206,6 +235,10 @@ sealed class ModelTranslator(TranslateOptions options, string language, string c
     const string TitleSchema = """
         {"type":"object","additionalProperties":false,"required":["titles"],"properties":{"titles":{"type":"array","items":
         {"type":"object","additionalProperties":false,"required":["i","t"],"properties":{"i":{"type":"integer"},"t":{"type":"string"}}}}}}
+        """;
+
+    const string LookSchema = """
+        {"type":"object","additionalProperties":false,"required":["text"],"properties":{"text":{"type":"boolean"}}}
         """;
 
     const string ImageSchema = """

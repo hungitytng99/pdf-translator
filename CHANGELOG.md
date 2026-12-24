@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `--batch` also works with OpenAI and Gemini, at half the price. Tested against a local stand-in for their batch services, not yet with the real ones.
+- `--cheap-model <id>`: a cheaper model goes first. It says whether the picture of a page has text to translate at all, so the main model is not asked to find text where there is none, and it translates the text of a page. The main model translates again what leaves lines out, changes a number, is not translated or cannot be read.
+- `--memory <file>`: translations are kept by the exact text they translate. Text that is in the file is not sent to the model again, on a later page, in a later run or in the next version of the document.
 - Long documents need far less memory: the picture of a page is kept only while that page is worked on. Pages also pass the memory for their pixels on to the next page. A text document of 250 pages went from 7 GB to 1.5 GB.
 - Erasing text inside pictures and finding room for the new text are several times faster, with the same result pixel for pixel. A text document of 250 pages is set in less than half the time.
 - A page no longer keeps its pictures while it waits for the replies of the model. With `--batch`, where all pages wait together, a text document of 250 pages held 10 GB while waiting and now holds 1.5 GB.

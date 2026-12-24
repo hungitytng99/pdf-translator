@@ -283,7 +283,7 @@ sealed class PageComposer(PageWork p, SKCanvas canvas, ReviewList review)
     static readonly string[][] SmallNumbers = [["1", "one", "once", "first", "single"], ["2", "two", "twice", "second", "both"], ["3", "three", "third"], ["4", "four"], ["5", "five", "fifth"]];
 
     /// "1 time" may become "once". Everything else must match.
-    static bool SameNumbers(string source, string result)
+    internal static bool SameNumbers(string source, string result)
     {
         // Arabic, Hindi or Thai digits count as their value.
         static HashSet<string> Numbers(string s) => Regex.Matches(s.Normalize(NormalizationForm.FormKC), @"\d+").Select(m => string.Concat(m.Value.Select(c => (int)char.GetNumericValue(c)))).ToHashSet();

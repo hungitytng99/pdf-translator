@@ -6,7 +6,7 @@ namespace PdfTranslator;
 /// <summary>Reads the lines of one page and gets the translation of its text and of its pictures.</summary>
 /// <param name="source">the document as it is</param>
 /// <param name="blank">the document without its text</param>
-sealed class PageTranslator(byte[] source, byte[] blank, DocumentFacts facts, ModelTranslator model, BatchJobs jobs, bool batch, Progress progress)
+sealed class PageTranslator(byte[] source, byte[] blank, DocumentFacts facts, ModelTranslator model, BatchJobs jobs, bool batch, Progress progress, TranslationMemory? memory = null)
 {
     // The pictures of a page are about a hundred megabytes. A batch starts all pages at once, so only some of them read their pictures at a time.
     static readonly int Together = Math.Clamp(Environment.ProcessorCount, 1, 8);
@@ -38,7 +38,7 @@ sealed class PageTranslator(byte[] source, byte[] blank, DocumentFacts facts, Mo
             // Both build their requests, pictures included, before they return.
             text = p.Lines.Where((_, i) => !p.Cut.Contains(i)).Any(l => l.Text.Any(char.IsLetter))
                 ? TranslateLinesAsync(p, pictures, ct) : Task.FromResult(p.Text);
-            images = p.ReadImages ? ReadPicturesAsync(p, ct) : Task.FromResult(p.Images);
+            images = p.ReadImages ? ReadPicturesAsync(p, pictures, ct) : Task.FromResult(p.Images);
         }
         finally
         {
@@ -68,13 +68,36 @@ sealed class PageTranslator(byte[] source, byte[] blank, DocumentFacts facts, Mo
     {
         string[] described = StyleTags.Describe(p);
         var ids = Enumerable.Range(0, p.Lines.Count).Where(i => !p.Cut.Contains(i)).ToList();
-        var parts = PageParts.Split(p.Lines, ids, p.Clean);
+        // What was translated before is not asked for again.
+        var remembered = memory?.Find(p.Lines, ids) ?? [];
+        var known = remembered.SelectMany(b => b.Lines).ToHashSet();
+        var open = ids.Where(i => !known.Contains(i)).ToList();
+        var parts = open.Any(i => p.Lines[i].Text.Any(char.IsLetter)) ? PageParts.Split(p.Lines, open, p.Clean) : [];
         var (first, repeats) = PageParts.FindRepeats(p.Lines, parts);
-        Task<TextReply> Ask(IEnumerable<int> lines, string part, bool batch) =>
-            pictures.Original(original => model.TranslateTextAsync(p.Number, string.Join('\n', lines.Select(i => described[i])), original, p.Before, p.After, part, batch, ct));
+        Task<TextReply> Ask(IEnumerable<int> lines, string part, bool batch, bool draft = false) =>
+            pictures.Original(original => model.TranslateTextAsync(p.Number, string.Join('\n', lines.Select(i => described[i])), original, p.Before, p.After, part, batch, ct, draft));
+        // The cheaper model goes first. Its translation stands when nothing is visibly wrong with it.
+        async Task<TextReply> AskFirst(List<int> lines, string part)
+        {
+            if (!model.HasCheap) return await Ask(lines, part, true);
+            try
+            {
+                var draft = await Ask(lines, part, false, draft: true);
+                if (Usable(p, lines, draft))
+                {
+                    Interlocked.Increment(ref model.DraftsKept);
+                    return draft;
+                }
+            }
+            catch (TranslationException e) when (e.FromReply) { }
+            Interlocked.Increment(ref model.DraftsReplaced);
+            var again = Ask(lines, part, true);
+            pictures.Release(); // made again for this request, and not needed while it is answered
+            return await again;
+        }
 
-        var replies = await Task.WhenAll(first.Select((part, n) => Ask(part, parts.Count == 1 ? "" : $"-{n + 1}", true)).ToList());
-        var blocks = replies.SelectMany(r => r.Blocks).ToList();
+        var replies = await Task.WhenAll(first.Select((part, n) => AskFirst(part, parts.Count == 1 ? "" : $"-{n + 1}")).ToList());
+        var blocks = remembered.Concat(replies.SelectMany(r => r.Blocks)).ToList();
         foreach (var part in repeats) blocks.AddRange(PageParts.Reuse(p.Lines, blocks.ToList(), part));
 
         // What a repeated form has on its own, and lines a long reply skipped.
@@ -87,7 +110,38 @@ sealed class PageTranslator(byte[] source, byte[] blank, DocumentFacts facts, Mo
             missing = ids.Where(i => !answered.Contains(i) && (missing.Contains(i) || repeats.Any(part => part.Contains(i)))).ToList();
             blocks.AddRange((await Ask(missing, round == 0 ? "-rest" : "-rest2", false)).Blocks);
         }
+        memory?.Add(p.Lines, blocks);
         return new([.. JoinCells(p, blocks, (rect, vertical) => pictures.Clean(clean => clean.HasRule(rect, vertical)))]);
+    }
+
+    /// <summary>
+    /// Whether a translation of the cheaper model can stand. Only what can be checked without knowing the languages:
+    /// it names the lines it was given and each once, it leaves out few of them, it changes no number, and it changed most lines that have words.
+    /// </summary>
+    internal static bool Usable(PageWork p, List<int> asked, TextReply reply)
+    {
+        var given = asked.ToHashSet();
+        var answered = new HashSet<int>();
+        foreach (var block in reply.Blocks)
+            foreach (int i in block.Lines)
+                if (!given.Contains(i) || !answered.Add(i)) return false;
+        var worded = asked.Where(i => p.Lines[i].Text.Any(char.IsLetter)).ToList();
+        if (answered.Count(i => p.Lines[i].Text.Any(char.IsLetter)) < 0.9f * worded.Count) return false;
+
+        static string Bare(string text) => Regex.Replace(text, @"</?[sf]\d+\s*/?>", "");
+        static string Letters(string text) => string.Concat(text.Where(char.IsLetterOrDigit));
+        // Lines with words that come back as they were, or are said to stay as they are.
+        int unchanged = 0;
+        foreach (var block in reply.Blocks)
+        {
+            int words = block.Lines.Count(i => p.Lines[i].Text.Any(char.IsLetter));
+            if (block.Text.Length == 0) { unchanged += words; continue; }
+            string source = string.Join(" ", block.Lines.Select(i => p.Lines[i].Text)), text = Bare(block.Text);
+            if (!PageComposer.SameNumbers(source, text)) return false;
+            if (Letters(source) == Letters(text)) unchanged += words;
+        }
+        // A page may rightly stay as it is, in names and codes or because it is in the language already. Whether it does is for the main model to say.
+        return unchanged * 2 <= worded.Count;
     }
 
     /// A translated title and an unchanged code below it, like "Invoice" and "(A4)", are one cell. Left apart, the taller new text would run into the kept line.
@@ -142,17 +196,24 @@ sealed class PageTranslator(byte[] source, byte[] blank, DocumentFacts facts, Mo
         }).ToList();
     }
 
-    async Task<ImageReply> ReadPicturesAsync(PageWork p, CancellationToken ct)
+    async Task<ImageReply> ReadPicturesAsync(PageWork p, Pictures pictures, CancellationToken ct)
     {
-        var strips = PageParts.Strips(p.Clean);
-        if (strips.Count == 1) return await model.TranslateImageAsync(p.Number, p.Clean.Bitmap, 0, "", ct);
-        var replies = await Task.WhenAll(strips.Select((s, n) =>
+        var look = pictures.Clean(clean => model.PictureHasTextAsync(p.Number, clean.Bitmap, ct));
+        bool waited = !look.IsCompleted;
+        if (!await look) return new([]);
+        var requests = pictures.Clean(clean =>
         {
-            using var strip = new SKBitmap(p.Clean.Bitmap.Width, s.Bottom - s.Top, p.Clean.Bitmap.ColorType, p.Clean.Bitmap.AlphaType);
-            using (var canvas = new SKCanvas(strip)) canvas.DrawBitmap(p.Clean.Bitmap, 0, -s.Top, new SKSamplingOptions(SKFilterMode.Nearest));
-            return model.TranslateImageAsync(p.Number, strip, s.Top, $"-{n + 1}", ct); // encodes the picture before it returns
-        }).ToList());
-        return new(replies.SelectMany(r => r.Items).ToArray());
+            var strips = PageParts.Strips(clean);
+            if (strips.Count == 1) return Task.WhenAll(model.TranslateImageAsync(p.Number, clean.Bitmap, 0, "", ct));
+            return Task.WhenAll(strips.Select((s, n) =>
+            {
+                using var strip = new SKBitmap(clean.Bitmap.Width, s.Bottom - s.Top, clean.Bitmap.ColorType, clean.Bitmap.AlphaType);
+                using (var canvas = new SKCanvas(strip)) canvas.DrawBitmap(clean.Bitmap, 0, -s.Top, new SKSamplingOptions(SKFilterMode.Nearest));
+                return model.TranslateImageAsync(p.Number, strip, s.Top, $"-{n + 1}", ct); // encodes the picture before it returns
+            }).ToList());
+        });
+        if (waited) pictures.Release(); // made again for these requests, and not needed while they are answered
+        return new((await requests).SelectMany(r => r.Items).ToArray());
     }
 
     /// <summary>

@@ -126,6 +126,37 @@ public sealed class ProviderTests : DocumentTest
     }
 
     [Fact]
+    public async Task A_cheaper_model_of_the_same_provider_goes_first_with_the_same_key_and_address()
+    {
+        var options = Options("claude");
+        options.CheapModel = "claude-haiku-5-5";
+        options.Ocr = OcrMode.Always;
+        var result = await new DocumentTranslator(options).TranslateAsync(Samples.Pdf(_folder), "French", Out);
+        string Model(FakeModels.Request r) => r.Body.GetProperty("model").GetString()!;
+        Assert.All(_models.Requests.Where(r => r.Prompt.Contains("text: true when the image has text")), r => Assert.Equal("claude-haiku-5-5", Model(r)));
+        Assert.Contains(_models.Requests, r => r.Kind == "text" && Model(r) == "claude-haiku-5-5");
+        Assert.All(_models.Requests.Where(r => r.Kind is "terms" or "titles"), r => Assert.Equal("claude-opus-5-6", Model(r)));
+        Assert.Contains(result.Usage.Calls, c => c.Model == "claude-haiku-5-5");
+        Assert.Contains("Consignes de sécurité", Pages(Out)[0]);
+    }
+
+    [Fact]
+    public async Task A_cheaper_model_of_another_provider_needs_the_key_of_that_provider()
+    {
+        string? before = Environment.GetEnvironmentVariable("GEMINI_API_KEY");
+        Environment.SetEnvironmentVariable("GEMINI_API_KEY", null);
+        try
+        {
+            var options = Options("claude");
+            options.CheapModel = "gemini-3.8-flash";
+            var e = await Assert.ThrowsAsync<TranslationException>(() => new DocumentTranslator(options).TranslateAsync(Samples.Pdf(_folder), "French", Out));
+            Assert.Contains("GEMINI_API_KEY", e.Message);
+            Assert.Empty(_models.Requests);
+        }
+        finally { Environment.SetEnvironmentVariable("GEMINI_API_KEY", before); }
+    }
+
+    [Fact]
     public async Task Explains_wrong_settings_before_any_request()
     {
         async Task<string> Error(TranslateOptions options) =>
@@ -134,7 +165,7 @@ public sealed class ProviderTests : DocumentTest
         Assert.Contains("--provider", await Error(Options(null, "some-model")));
         Assert.Contains("--base-url", await Error(new() { Provider = "compatible", Model = "x" }));
         Assert.Contains("--model", await Error(new() { Provider = "compatible", BaseUrl = _models.Url }));
-        var batch = Options("openai");
+        var batch = Options("compatible", "some-model");
         batch.Batch = true;
         Assert.Contains("--batch", await Error(batch));
         Assert.Empty(_models.Requests);

@@ -66,11 +66,15 @@ public sealed class DocumentTranslator(TranslateOptions options)
         byte[] source = await SourceFile.ReadAsync(input, ct);
         var provider = options.CustomProvider ?? ModelProviders.Create(options); // before the work starts: a missing key is reported at once
         using var owned = options.CustomProvider is null ? provider as IDisposable : null;
+        var cheap = options.CustomCheapProvider ?? (string.IsNullOrWhiteSpace(options.CheapModel) ? null : ModelProviders.CreateCheap(options));
+        using var ownedCheap = options.CustomCheapProvider is null ? cheap as IDisposable : null;
+        // A batch is sent once, with the requests of all pages. What the cheaper model decides comes after that.
+        if (cheap is not null && options.Batch) throw new TranslationException("A cheaper model that goes first and a batch cannot be used together yet. Leave out --cheap-model or --batch.");
         if (options.Batch && provider is not IBatchProvider) throw new TranslationException($"There is no batch mode for {provider.Model} yet. Leave out --batch.");
         source = SourceFile.Unlock(source, options.PdfPassword ?? Environment.GetEnvironmentVariable("PDF_PASSWORD"));
         var review = new ReviewList();
 
-        progress.Say($"{Path.GetFileName(input)} ({new FileInfo(input).Length / 1e6:0.0} MB) to {language}, {provider.Model}{(options.Batch ? ", batch at half the price" : "")}");
+        progress.Say($"{Path.GetFileName(input)} ({new FileInfo(input).Length / 1e6:0.0} MB) to {language}, {provider.Model}{(options.Batch ? ", batch at half the price" : "")}{(cheap is null ? "" : $", {cheap.Model} goes first")}");
         progress.Step("reading", "reading the file");
         var pages = PageReader.Read(source, options);
         progress.Say($"{pages.Count} page(s) to translate");
@@ -82,7 +86,7 @@ public sealed class DocumentTranslator(TranslateOptions options)
 
         string cache = Path.GetFullPath(output) + ".cache";
         var jobs = new BatchJobs(provider as IBatchProvider, options.Batch, cache, options.BatchPollSeconds, progress.Say);
-        var model = new ModelTranslator(options, language, cache, Usage, provider, jobs);
+        var model = new ModelTranslator(options, language, cache, Usage, provider, jobs, cheap);
         await jobs.ResumeAsync(ct);
         progress.Step("terms", options.AutoTerms ? "collecting recurring terms" : "recurring terms are switched off");
         var terms = new TermList(options.Glossary, progress);
@@ -90,12 +94,16 @@ public sealed class DocumentTranslator(TranslateOptions options)
 
         progress.Step("translating", $"translating {pages.Count} page(s), {progress.Cost}", pages.Count);
         var titles = options.Pages is null ? Bookmarks.TranslateAsync(model, source, ct) : Task.FromResult(new Dictionary<string, string>());
-        var translator = new PageTranslator(source, blank, facts, model, jobs, options.Batch, progress);
+        var memory = string.IsNullOrWhiteSpace(options.Memory) ? null : new TranslationMemory(options.Memory, options, language, provider.Model, progress.Say);
+        var translator = new PageTranslator(source, blank, facts, model, jobs, options.Batch, progress, memory);
         jobs.Expect(pages.Count);
         // A batch is sent when all pages have added their requests, so they all have to run at once.
         int parallel = Math.Max(1, options.Batch ? pages.Count : options.Parallelism);
         await Parallel.ForEachAsync(pages, new ParallelOptions { MaxDegreeOfParallelism = parallel, CancellationToken = ct }, async (p, token) => await translator.TranslateAsync(p, token));
         await jobs.CleanUpAsync();
+        if (memory is not null) progress.Say(memory.Summary);
+        if (cheap is not null)
+            progress.Say($"{cheap.Model} went first: {model.PicturesWithoutText} page picture(s) without text to translate, {model.DraftsKept} text translation(s) kept, {model.DraftsReplaced} done again by {provider.Model}");
         // A model that declines everything has translated nothing: that is a failure, not a document to review.
         if (pages.Count > 0 && pages.All(p => p.Failed is not null)) throw new TranslationException(pages[0].Failed!);
 
