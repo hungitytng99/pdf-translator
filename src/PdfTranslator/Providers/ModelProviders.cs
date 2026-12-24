@@ -26,23 +26,44 @@ public static class ModelProviders
         lock (Known) { Known.RemoveAll(p => p.Name.Equals(info.Name, StringComparison.OrdinalIgnoreCase)); Known.Add(info); }
     }
 
-    internal static IModelProvider Create(TranslateOptions options)
+    static string? Clean(string? s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
+
+    static ProviderInfo? Owner(string model) => All.FirstOrDefault(p => p.ModelPrefixes.Any(x => model.StartsWith(x, StringComparison.OrdinalIgnoreCase)));
+
+    static ProviderInfo Find(string? name, string? model)
     {
-        static string? Clean(string? s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
-        string? name = Clean(options.Provider), model = Clean(options.Model), url = Clean(options.BaseUrl);
         var all = All;
-        var info = name != null
+        return name != null
             ? all.FirstOrDefault(p => p.Names.Contains(name, StringComparer.OrdinalIgnoreCase))
                 ?? throw new TranslationException($"Unknown provider '{name}'. Known: {string.Join(", ", all.Select(p => p.Name))}.")
             : model is null ? ClaudeProvider.Info
-            : all.FirstOrDefault(p => p.ModelPrefixes.Any(x => model.StartsWith(x, StringComparison.OrdinalIgnoreCase)))
-                ?? throw new TranslationException($"Cannot tell which provider has the model '{model}'. Add --provider ({string.Join(", ", all.Select(p => p.Name))}).");
+            : Owner(model) ?? throw new TranslationException($"Cannot tell which provider has the model '{model}'. Add --provider ({string.Join(", ", all.Select(p => p.Name))}).");
+    }
 
+    internal static IModelProvider Create(TranslateOptions options)
+    {
+        string? model = Clean(options.Model);
+        return Create(Find(Clean(options.Provider), model), model, options, own: true);
+    }
+
+    /// The cheaper model that goes first. A model of another provider uses that provider's own key and address.
+    internal static IModelProvider CreateCheap(TranslateOptions options)
+    {
+        string model = Clean(options.CheapModel)!;
+        var main = Find(Clean(options.Provider), Clean(options.Model));
+        var info = Owner(model) ?? main;
+        return Create(info, model, options, own: info.Name == main.Name);
+    }
+
+    /// <param name="own">the key, address and workspace in the options are meant for this provider</param>
+    static IModelProvider Create(ProviderInfo info, string? model, TranslateOptions options, bool own)
+    {
+        string? url = own ? Clean(options.BaseUrl) : null;
         model ??= info.DefaultModel ?? throw new TranslationException($"Provider '{info.Name}' has no default model. Add --model.");
         if (info.UrlRequired && url is null) throw new TranslationException($"Provider '{info.Name}' needs an address. Add --base-url.");
         if (url != null && !(Uri.TryCreate(url, UriKind.Absolute, out var u) && u.Scheme is "http" or "https")) throw new TranslationException($"Not a web address: {url}");
-        string? key = Clean(options.ApiKey) ?? Clean(Environment.GetEnvironmentVariable(info.KeyVariable));
+        string? key = (own ? Clean(options.ApiKey) : null) ?? Clean(Environment.GetEnvironmentVariable(info.KeyVariable));
         if (key is null && info.KeyRequired) throw new TranslationException($"No API key for '{info.Name}'. Set {info.KeyVariable}.");
-        return info.Create(new(model, key ?? "none", url, Clean(options.WorkspaceId)));
+        return info.Create(new(model, key ?? "none", url, own ? Clean(options.WorkspaceId) : null));
     }
 }

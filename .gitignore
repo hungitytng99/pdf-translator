@@ -24,6 +24,8 @@ demo/
 *.jpeg
 *.webp
 !docs/**/*.png
+# The test documents are made for the tests: no real document goes in there
+!tests/PdfTranslator.Tests/Corpus/documents/*
 *.cache/
 *.glossary.txt
 *.review.txt

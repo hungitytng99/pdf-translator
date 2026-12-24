@@ -33,7 +33,12 @@ sealed partial class FakeModels : IDisposable
     public Func<string, bool> BatchFails { get; set; } = _ => false;
     public int BatchesSent { get; private set; }
     public ConcurrentQueue<string> BatchesDeleted { get; } = new();
-    public void ForgetBatches() => _batches.Clear();
+    public void ForgetBatches() { _batches.Clear(); _jobs.Clear(); }
+
+    /// Files of requests that were uploaded for a batch of OpenAI or Gemini, and the batches made from them, by their id.
+    readonly ConcurrentDictionary<string, string> _files = new(), _jobs = new();
+    public ConcurrentQueue<string> FilesDeleted { get; } = new();
+    int _uploads;
 
     public FakeModels()
     {
@@ -124,6 +129,7 @@ sealed partial class FakeModels : IDisposable
         try
         {
             string path = context.Request.Url!.AbsolutePath, method = context.Request.HttpMethod;
+            if (OtherBatches(context, path, method)) return;
             if (method == "POST")
             {
                 var body = JsonDocument.Parse(new StreamReader(context.Request.InputStream, Encoding.UTF8).ReadToEnd()).RootElement;
@@ -152,6 +158,148 @@ sealed partial class FakeModels : IDisposable
                 }) + "\n")));
         }
         catch (Exception e) { try { Json(context, new { type = "error", error = new { type = "invalid_request_error", message = e.ToString() } }, 400); } catch { } }
+    }
+
+    /// The batches of OpenAI and of Gemini: a file of requests goes up, a file of replies is fetched.
+    bool OtherBatches(HttpListenerContext context, string path, string method)
+    {
+        string Body() => new StreamReader(context.Request.InputStream, Encoding.UTF8).ReadToEnd();
+        var rows = (string job) => _files[_jobs[job]].Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => JsonDocument.Parse(l).RootElement).ToList();
+        bool ok = StopReason == "end_turn";
+
+        // OpenAI
+        if (path == "/v1/files" && method == "POST")
+        {
+            string all = Body(), boundary = "--" + context.Request.ContentType!.Split("boundary=")[1].Trim('"');
+            if (!all.Contains("name=purpose") && !all.Contains("name=\"purpose\"") || !all.Contains("\r\n\r\nbatch\r\n")) throw new InvalidOperationException("purpose is not batch");
+            string part = all.Split(boundary).Single(x => x.Contains("filename="));
+            string id = $"file-{Interlocked.Increment(ref _uploads)}";
+            _files[id] = part[(part.IndexOf("\r\n\r\n") + 4)..].TrimEnd('\r', '\n');
+            Json(context, new { id, @object = "file", purpose = "batch" });
+        }
+        else if (path == "/v1/batches" && method == "POST")
+        {
+            var body = JsonDocument.Parse(Body()).RootElement;
+            if (body.GetProperty("endpoint").GetString() != "/v1/responses" || body.GetProperty("completion_window").GetString() != "24h") throw new InvalidOperationException("wrong batch");
+            string id = $"batch_{++BatchesSent}";
+            _jobs[id] = body.GetProperty("input_file_id").GetString()!;
+            Json(context, new { id, @object = "batch", status = "validating", created_at = 1767225600 });
+        }
+        else if (path.StartsWith("/v1/batches/") && method == "GET")
+        {
+            string id = path.Split('/')[3];
+            if (!_jobs.TryGetValue(id, out string? input)) { Json(context, new { error = new { message = "No batch found", type = "invalid_request_error" } }, 404); return true; }
+            bool working = BatchDelay-- > 0, failures = rows(id).Any(r => BatchFails(r.GetProperty("custom_id").GetString()!));
+            Json(context, new
+            {
+                id,
+                @object = "batch",
+                status = working ? "in_progress" : "completed",
+                input_file_id = input,
+                output_file_id = working ? null : $"out-{id}",
+                error_file_id = working || !failures ? null : $"err-{id}",
+                created_at = 1767225600,
+            });
+        }
+        else if (path.StartsWith("/v1/files/") && path.EndsWith("/content") && method == "GET")
+        {
+            string file = path.Split('/')[3], job = file[4..];
+            bool errors = file.StartsWith("err-");
+            Send(context, "application/jsonl", string.Concat(rows(job).Where(r => BatchFails(r.GetProperty("custom_id").GetString()!) == errors).Select(r =>
+            {
+                var body = r.GetProperty("body");
+                string custom_id = r.GetProperty("custom_id").GetString()!;
+                if (errors) return JsonSerializer.Serialize(new { id = "batch_req_1", custom_id, response = (object?)null, error = new { code = "batch_expired", message = "expired" } }) + "\n";
+                string text = Answer(body, true, "/v1/batches");
+                return JsonSerializer.Serialize(new
+                {
+                    id = "batch_req_1",
+                    custom_id,
+                    response = new
+                    {
+                        status_code = 200,
+                        request_id = "req_1",
+                        body = new
+                        {
+                            id = "resp_1",
+                            @object = "response",
+                            status = ok ? "completed" : "incomplete",
+                            incomplete_details = ok ? null : new { reason = "content_filter" },
+                            model = body.GetProperty("model").GetString(),
+                            output = new[] { new { type = "message", role = "assistant", content = new[] { new { type = "output_text", text } } } },
+                            usage = new { input_tokens = 1000, input_tokens_details = new { cached_tokens = 400 }, output_tokens = 100, output_tokens_details = new { reasoning_tokens = 30 }, total_tokens = 1100 },
+                        },
+                    },
+                    error = (object?)null,
+                }) + "\n";
+            })));
+        }
+        else if (path.StartsWith("/v1/files/") && method == "DELETE")
+        {
+            FilesDeleted.Enqueue(path.Split('/')[3]);
+            Json(context, new { id = path.Split('/')[3], @object = "file", deleted = true });
+        }
+
+        // Gemini
+        else if (path == "/upload/v1beta/files" && method == "POST" && context.Request.Headers["X-Goog-Upload-Command"] == "start")
+        {
+            if (context.Request.Headers["X-Goog-Upload-Protocol"] != "resumable") throw new InvalidOperationException("not resumable");
+            context.Response.Headers["x-goog-upload-url"] = $"{Url}/upload/v1beta/files?upload_id={Interlocked.Increment(ref _uploads)}";
+            Json(context, new { });
+        }
+        else if (path == "/upload/v1beta/files" && method == "POST")
+        {
+            if (context.Request.Headers["X-Goog-Upload-Command"] != "upload, finalize") throw new InvalidOperationException("not finalized");
+            string name = $"files/{context.Request.QueryString["upload_id"]}";
+            _files[name] = Body();
+            Json(context, new { file = new { name, uri = $"{Url}/v1beta/{name}" } });
+        }
+        else if (path.EndsWith(":batchGenerateContent") && method == "POST")
+        {
+            var body = JsonDocument.Parse(Body()).RootElement;
+            string name = $"batches/{++BatchesSent}";
+            _jobs[name] = body.GetProperty("batch").GetProperty("input_config").GetProperty("file_name").GetString()!;
+            Json(context, new { name, metadata = new { state = "JOB_STATE_PENDING" } });
+        }
+        else if (path.StartsWith("/v1beta/batches/") && method == "GET")
+        {
+            string name = path["/v1beta/".Length..];
+            if (!_jobs.ContainsKey(name)) { Json(context, new { error = new { code = 404, message = "Batch not found", status = "NOT_FOUND" } }, 404); return true; }
+            bool working = BatchDelay-- > 0;
+            Json(context, new
+            {
+                name,
+                metadata = new { state = working ? "JOB_STATE_RUNNING" : "JOB_STATE_SUCCEEDED", createTime = "2026-01-01T00:00:00Z" },
+                done = !working,
+                response = working ? null : new { responsesFile = $"files/out-{name.Split('/')[1]}" },
+            });
+        }
+        else if (path.StartsWith("/download/v1beta/files/out-") && method == "GET")
+        {
+            string job = "batches/" + path.Split("out-")[1].Split(':')[0];
+            Send(context, "application/jsonl", string.Concat(rows(job).Select(r =>
+            {
+                string key = r.GetProperty("key").GetString()!;
+                if (BatchFails(key)) return JsonSerializer.Serialize(new { key, error = new { code = 13, message = "failed" } }) + "\n";
+                string text = Answer(r.GetProperty("request"), true, "/v1beta/batches", context.Request.Headers["x-goog-api-key"]);
+                return JsonSerializer.Serialize(new
+                {
+                    key,
+                    response = new
+                    {
+                        candidates = new[] { new { index = 0, content = new { role = "model", parts = new object[] { new { text = "thinking", thought = true }, new { text } } }, finishReason = ok ? "STOP" : "SAFETY" } },
+                        usageMetadata = new { promptTokenCount = 1000, cachedContentTokenCount = 400, candidatesTokenCount = 70, thoughtsTokenCount = 30, totalTokenCount = 1100 },
+                    },
+                }) + "\n";
+            })));
+        }
+        else if (path.StartsWith("/v1beta/batches/") && method == "DELETE")
+        {
+            BatchesDeleted.Enqueue(path["/v1beta/".Length..]);
+            Json(context, new { });
+        }
+        else return false;
+        return true;
     }
 
     object Batch(string id, bool working = false) => new

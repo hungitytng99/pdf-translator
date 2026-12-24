@@ -1,7 +1,12 @@
 namespace PdfTranslator;
 
 public enum OcrMode { Auto, Always, Never }
-public sealed class TranslationException(string message, Exception? inner = null) : Exception(message, inner);
+public sealed class TranslationException(string message, Exception? inner = null) : Exception(message, inner)
+{
+    /// The model answered, but with nothing that can be used: it declined, was cut off or kept breaking the agreed form.
+    /// That costs one page, not the document.
+    internal bool FromReply { get; init; }
+}
 public sealed record TranslationResult(string OutputPath, IReadOnlyList<string> Warnings, UsageReport Usage);
 
 public sealed class TranslateOptions
@@ -14,6 +19,20 @@ public sealed class TranslateOptions
     public string? BaseUrl { get; set; }
     /// Your own provider. Takes the place of Provider, Model, BaseUrl and ApiKey.
     public IModelProvider? CustomProvider { get; set; }
+    /// <summary>
+    /// A cheaper model that goes first. It says whether the picture of a page has text to translate at all, and it translates the text of a page.
+    /// The main model reads the pictures that have text, and translates again what does not pass the checks: lines left out, changed numbers, a reply that cannot be used.
+    /// It can belong to another provider; its key then comes from that provider's environment variable. Not together with Batch.
+    /// </summary>
+    public string? CheapModel { get; set; }
+    /// <summary>
+    /// A file that keeps translations by the exact text they translate. Text that is in it is not sent to the model again:
+    /// on a later page, in a later run, or in the next version of the document. Made when it is not there, and it grows with every run.
+    /// It only serves the language, model and glossary it was filled with. One line is one block of text, and it can be edited by hand.
+    /// </summary>
+    public string? Memory { get; set; }
+    /// Your own provider for the cheaper model. Takes the place of CheapModel.
+    public IModelProvider? CustomCheapProvider { get; set; }
     /// Default: the environment variable of the provider, like ANTHROPIC_API_KEY. Load it from a secret store, never from source code.
     public string? ApiKey { get; set; }
     /// Claude only. Default: ANTHROPIC_WORKSPACE_ID (wrkspc_...).

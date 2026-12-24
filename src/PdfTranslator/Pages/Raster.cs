@@ -3,12 +3,44 @@ using SkiaSharp;
 namespace PdfTranslator;
 
 /// <summary>Pixel work on a rendered page: measuring free space, and lifting text off images.</summary>
-sealed partial class Raster(SKBitmap bitmap, float scale)
+sealed partial class Raster(SKBitmap bitmap, float scale) : IDisposable
 {
     public SKBitmap Bitmap => bitmap;
     public float Scale => scale; // pixels per point
 
-    readonly SKColor[] _pixels = bitmap.Pixels; // much faster than asking the bitmap each time
+    readonly SKColor[] _pixels = Read(bitmap); // much faster than asking the bitmap each time
+    int _released;
+
+    // The pixels of a page are tens of megabytes. A new array for every page piles up faster than it is cleared away, so pages pass theirs on.
+    static readonly System.Collections.Concurrent.ConcurrentBag<SKColor[]> Spare = [];
+
+    /// The pixels of a picture, in an array that an earlier picture handed on where there is one.
+    public static SKColor[] Read(SKBitmap bitmap)
+    {
+        int count = bitmap.Width * bitmap.Height;
+        // In this form the memory of the bitmap already holds what its Pixels give, as long as nothing is transparent.
+        if (!BitConverter.IsLittleEndian || bitmap.ColorType != SKColorType.Bgra8888 || bitmap.RowBytes != 4 * bitmap.Width) return bitmap.Pixels;
+        if (!Spare.TryTake(out var pixels) || pixels.Length != count) pixels = new SKColor[count];
+        System.Runtime.InteropServices.MemoryMarshal.Cast<byte, SKColor>(bitmap.GetPixelSpan())[..count].CopyTo(pixels);
+        uint alpha = 0xFF000000;
+        foreach (var c in pixels) alpha &= (uint)c;
+        return alpha == 0xFF000000 ? pixels : bitmap.Pixels;
+    }
+
+    /// Hands the pixels on to the next page. The raster must not be used after this.
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _released, 1) == 0) HandOn(_pixels);
+    }
+
+    /// Keeps an array that is no longer used for the next picture.
+    public static void HandOn(SKColor[] pixels)
+    {
+        if (Spare.Count < 2 * Environment.ProcessorCount) Spare.Add(pixels);
+    }
+
+    /// Gives back the memory that is kept for the next page.
+    public static void Trim() => Spare.Clear();
     SKColor Pixel(int x, int y) => _pixels[y * bitmap.Width + x];
 
     public static int Distance(SKColor a, SKColor b) =>
@@ -26,19 +58,28 @@ sealed partial class Raster(SKBitmap bitmap, float scale)
     /// Most common colour, and the share of pixels close to it.
     (SKColor Color, float Share) Background(SKRectI r)
     {
-        var counts = new Dictionary<int, (int N, SKColor C)>();
-        int total = 0;
+        // Colours are counted in 32 steps per channel; of each group the first colour seen stands for it.
+        int[] counts = _counts ??= new int[1 << 15], groups = _groups ??= new int[1 << 15];
+        var firsts = _firsts ??= new SKColor[1 << 15];
+        int used = 0, total = (r.Bottom - r.Top) * (r.Right - r.Left);
         for (int y = r.Top; y < r.Bottom; y++)
-            for (int x = r.Left; x < r.Right; x++)
+            foreach (var c in _pixels.AsSpan(y * bitmap.Width + r.Left, r.Right - r.Left))
             {
-                var c = Pixel(x, y);
-                int k = (c.Red >> 3) << 10 | (c.Green >> 3) << 5 | c.Blue >> 3;
-                counts[k] = counts.TryGetValue(k, out var v) ? (v.N + 1, v.C) : (1, c);
-                total++;
+                uint v = (uint)c; // alpha, red, green, blue
+                int k = (int)(v >> 19 & 31) << 10 | (int)(v >> 11 & 31) << 5 | (int)(v >> 3 & 31);
+                if (counts[k]++ == 0) (firsts[k], groups[used++]) = (c, k);
             }
-        var mode = counts.Values.MaxBy(v => v.N).C;
-        return (mode, counts.Values.Where(v => Distance(v.C, mode) < 24).Sum(v => v.N) / (float)total);
+        int most = groups[0];
+        for (int i = 1; i < used; i++) if (counts[groups[i]] > counts[most]) most = groups[i];
+        var mode = firsts[most];
+        int close = 0;
+        for (int i = 0; i < used; i++) if (Distance(firsts[groups[i]], mode) < 24) close += counts[groups[i]];
+        for (int i = 0; i < used; i++) counts[groups[i]] = 0;
+        return (mode, close / (float)total);
     }
+    // Kept between calls, one set per thread: this is asked for every text of a page.
+    [ThreadStatic] static int[]? _counts, _groups;
+    [ThreadStatic] static SKColor[]? _firsts;
 
     /// A colour that changes evenly over an area, measured at some of its pixels. Null when they do not fit.
     Func<int, int, SKColor>? Gradient(SKRectI area, List<int> pixels)
@@ -83,6 +124,39 @@ sealed partial class Raster(SKBitmap bitmap, float scale)
         return new((byte)list.Average(c => c.Red), (byte)list.Average(c => c.Green), (byte)list.Average(c => c.Blue));
     }
 
+    /// The lowest or highest value within the radius, for every place of a row or column that has the whole radius on both sides.
+    /// Each value is looked at once, however wide the radius is.
+    static void Extremes(byte[] values, int start, int step, int count, int radius, byte[] result, bool highest, int[] queue)
+    {
+        int head = 0, tail = 0; // the queue holds places that can still be the lowest or highest of a window, best first
+        for (int i = 0; i < count; i++)
+        {
+            byte v = values[start + i * step];
+            while (tail > head && (highest ? values[start + queue[tail - 1] * step] <= v : values[start + queue[tail - 1] * step] >= v)) tail--;
+            queue[tail++] = i;
+            if (queue[head] < i - 2 * radius) head++;
+            if (i >= 2 * radius) result[start + (i - radius) * step] = values[start + queue[head] * step];
+        }
+    }
+
+    /// For every pixel: is any marked pixel within the radius, in a square around it.
+    static bool[] Near(bool[] marked, int w, int h, int radius)
+    {
+        bool[] rows = new bool[w * h], near = new bool[w * h];
+        var sum = new int[Math.Max(w, h) + 1];
+        for (int y = 0; y < h; y++)
+        {
+            for (int x = 0; x < w; x++) sum[x + 1] = sum[x] + (marked[y * w + x] ? 1 : 0);
+            for (int x = 0; x < w; x++) rows[y * w + x] = sum[Math.Min(w, x + radius + 1)] > sum[Math.Max(0, x - radius)];
+        }
+        for (int x = 0; x < w; x++)
+        {
+            for (int y = 0; y < h; y++) sum[y + 1] = sum[y] + (rows[y * w + x] ? 1 : 0);
+            for (int y = 0; y < h; y++) near[y * w + x] = sum[Math.Min(h, y + radius + 1)] > sum[Math.Max(0, y - radius)];
+        }
+        return near;
+    }
+
     /// Areas of one colour wider than the stroke of a letter, and for each pixel the area colour it belongs to, or -1.
     (List<SKColor> Levels, int[] Ground) FlatAreas(SKRectI r, int radius)
     {
@@ -91,24 +165,25 @@ sealed partial class Raster(SKBitmap bitmap, float scale)
         // Uniform windows: the range of each channel within the radius, first along rows, then along columns.
         var uniform = new bool[w * h];
         Array.Fill(uniform, true);
+        byte[] channel = new byte[w * h], low = new byte[w * h], high = new byte[w * h], lowest = new byte[w * h], highest = new byte[w * h];
+        var queue = new int[Math.Max(w, h)];
         foreach (int shift in new[] { 16, 8, 0 })
         {
-            byte[] low = new byte[w * h], high = new byte[w * h];
             for (int y = 0; y < h; y++)
-                for (int x = radius; x < w - radius; x++)
-                {
-                    byte min = 255, max = 0;
-                    for (int k = -radius; k <= radius; k++) { byte v = (byte)((uint)At(x + k, y) >> shift); min = Math.Min(min, v); max = Math.Max(max, v); }
-                    (low[y * w + x], high[y * w + x]) = (min, max);
-                }
+                for (int x = 0; x < w; x++) channel[y * w + x] = (byte)((uint)At(x, y) >> shift);
+            for (int y = 0; y < h; y++)
+            {
+                Extremes(channel, y * w, 1, w, radius, low, false, queue);
+                Extremes(channel, y * w, 1, w, radius, high, true, queue);
+            }
+            for (int x = radius; x < w - radius; x++)
+            {
+                Extremes(low, x, w, h, radius, lowest, false, queue);
+                Extremes(high, x, w, h, radius, highest, true, queue);
+            }
             for (int y = radius; y < h - radius; y++)
                 for (int x = radius; x < w - radius; x++)
-                {
-                    if (!uniform[y * w + x]) continue;
-                    byte min = 255, max = 0;
-                    for (int k = -radius; k <= radius; k++) { min = Math.Min(min, low[(y + k) * w + x]); max = Math.Max(max, high[(y + k) * w + x]); }
-                    uniform[y * w + x] = max - min < 14;
-                }
+                    if (uniform[y * w + x]) uniform[y * w + x] = highest[y * w + x] - lowest[y * w + x] < 14;
         }
         var flat = new List<(int X, int Y, SKColor C)>();
         for (int y = radius; y < h - radius; y++)
@@ -128,7 +203,12 @@ sealed partial class Raster(SKBitmap bitmap, float scale)
             ground[y * w + x] = l;
             open.Enqueue((x, y, l));
         }
-        foreach (var (x, y, c) in flat) Mark(x, y, Enumerable.Range(0, levels.Count).MinBy(l => Distance(levels[l], c)));
+        foreach (var (x, y, c) in flat)
+        {
+            int closest = 0;
+            for (int l = 1; l < levels.Count; l++) if (Distance(levels[l], c) < Distance(levels[closest], c)) closest = l;
+            Mark(x, y, closest);
+        }
         // With the colours known, small remains between letters count too: a stroke is never three pixels of exactly that colour.
         for (int y = 1; y < h - 1; y++)
             for (int x = 1; x < w - 1; x++)
@@ -198,27 +278,42 @@ sealed partial class Raster(SKBitmap bitmap, float scale)
         return (middles, blocked);
     }
 
+    readonly Dictionary<SKRectI, (SKColor Background, float Share, int[] InRow, int[] InColumn)> _boxes = [];
+
     /// Widens a box while the next strip of pixels is plain background and no other text is hit.
     public SKRect Grow(SKRect box, float left, float up, float right, float down, IReadOnlyList<SKRect> obstacles)
     {
         var r = ToPixels(box);
-        var (bg, share) = Background(r);
+        // The same box is asked about more than once, with other obstacles: its pixels are counted once.
+        if (!_boxes.TryGetValue(r, out var counted))
+        {
+            var (colour, part) = Background(r);
+            int[] perRow = new int[r.Height], perColumn = new int[r.Width];
+            if (part >= 0.6f)
+                for (int y = r.Top; y < r.Bottom; y++)
+                    for (int x = r.Left; x < r.Right; x++)
+                        if (Distance(Pixel(x, y), colour) > 24) { perRow[y - r.Top]++; perColumn[x - r.Left]++; }
+            _boxes[r] = counted = (colour, part, perRow, perColumn);
+        }
+        var (bg, share, inRow, inColumn) = counted;
         if (share < 0.6f) return box;
         var walls = obstacles.Select(ToPixels).ToList();
         const int step = 2;
 
         // A table rule that already touches the box runs on beside it: it does not block the way along itself.
-        var rows = Enumerable.Range(r.Top, r.Height).Where(y => Enumerable.Range(r.Left, r.Width).Count(x => Distance(Pixel(x, y), bg) > 24) > 0.9f * r.Width).ToHashSet();
-        var columns = Enumerable.Range(r.Left, r.Width).Where(x => Enumerable.Range(r.Top, r.Height).Count(y => Distance(Pixel(x, y), bg) > 24) > 0.9f * r.Height).ToHashSet();
+        var inside = r; // r grows below
+        bool Row(int y) => y >= inside.Top && y < inside.Bottom && inRow[y - inside.Top] > 0.9f * inside.Width;
+        bool Column(int x) => x >= inside.Left && x < inside.Right && inColumn[x - inside.Left] > 0.9f * inside.Height;
 
         bool Free(SKRectI s, int trim = 0)
         {
             bool sideways = s.Width == step;
             if (s.Left < 0 || s.Top < 0 || s.Right > bitmap.Width || s.Bottom > bitmap.Height) return false;
-            if (walls.Any(w => w.IntersectsWith(new(s.Left, s.Top + trim, s.Right, s.Bottom - trim)))) return false;
+            var cut = new SKRectI(s.Left, s.Top + trim, s.Right, s.Bottom - trim);
+            foreach (var w in walls) if (w.IntersectsWith(cut)) return false;
             for (int y = s.Top; y < s.Bottom; y++)
                 for (int x = s.Left; x < s.Right; x++)
-                    if (Distance(Pixel(x, y), bg) > 24 && !(sideways ? rows.Contains(y) : columns.Contains(x))) return false;
+                    if (Distance(Pixel(x, y), bg) > 24 && !(sideways ? Row(y) : Column(x))) return false;
             return true;
         }
         int pad = (int)(Math.Max(1.5f, 0.1f * Math.Min(box.Height, 40)) * scale); // large type needs more air before a border

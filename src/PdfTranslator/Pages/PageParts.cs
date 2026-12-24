@@ -76,7 +76,8 @@ static class PageParts
         return result;
     }
 
-    static string Key(Line l) => string.Concat(l.Text.Normalize(NormalizationForm.FormKC).Where(c => !char.IsWhiteSpace(c)));
+    /// What two lines with the same text share, however the text was spaced.
+    public static string Key(Line l) => string.Concat(l.Text.Normalize(NormalizationForm.FormKC).Where(c => !char.IsWhiteSpace(c)));
 
     /// Parts that mostly repeat what other parts say wait for those and reuse their translation.
     public static (List<List<int>> First, List<List<int>> Repeats) FindRepeats(IReadOnlyList<Line> lines, List<List<int>> parts)
@@ -95,14 +96,19 @@ static class PageParts
     }
 
     /// Finds the blocks of a finished reply again in other lines. All lines of a block must be there, close together.
-    public static List<TextBlockResult> Reuse(IReadOnlyList<Line> lines, IEnumerable<TextBlockResult> done, IEnumerable<int> part)
+    public static List<TextBlockResult> Reuse(IReadOnlyList<Line> lines, IEnumerable<TextBlockResult> done, IEnumerable<int> part) =>
+        Find(lines, done.Where(b => !b.Text.Contains("<s") && !b.Text.Contains("<f") && b.Lines.All(i => i >= 0 && i < lines.Count))
+            .Select(b => (b.Lines.Select(i => Key(lines[i])).ToArray(), b.Align, b.Text)), part);
+
+    /// Finds translated blocks, known by the keys of their lines, in these lines.
+    public static List<TextBlockResult> Find(IReadOnlyList<Line> lines, IEnumerable<(string[] Keys, string Align, string Text)> known, IEnumerable<int> part)
     {
         var free = part.GroupBy(i => Key(lines[i])).ToDictionary(g => g.Key, g => g.ToList());
         var found = new List<TextBlockResult>();
-        foreach (var block in done.Where(b => !b.Text.Contains("<s") && !b.Text.Contains("<f") && b.Lines.All(i => i >= 0 && i < lines.Count)).OrderByDescending(b => b.Lines.Length))
+        foreach (var block in known.OrderByDescending(b => b.Keys.Length))
         {
-            var keys = block.Lines.Select(i => Key(lines[i])).ToList();
-            if (keys.Count == 0 || !free.TryGetValue(keys[0], out var starts)) continue;
+            var keys = block.Keys;
+            if (keys.Length == 0 || !free.TryGetValue(keys[0], out var starts)) continue;
             foreach (int start in starts.ToList())
             {
                 var match = new List<int> { start };
@@ -114,8 +120,8 @@ static class PageParts
                     if (next < 0) break;
                     match.Add(next);
                 }
-                if (match.Count < keys.Count) continue;
-                found.Add(block with { Lines = [.. match] });
+                if (match.Count < keys.Length) continue;
+                found.Add(new([.. match], block.Align, block.Text));
                 foreach (var (key, i) in keys.Zip(match)) free[key].Remove(i);
             }
         }

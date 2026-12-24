@@ -16,8 +16,10 @@ sealed record CommandLine(string Input, string Language, string Output, Translat
           --provider <name>     claude (default), openai, gemini or compatible (needs --base-url and --model)
           --model <id>          default: claude-opus-5-6, gpt-6.2-sol or gemini-4-carbon
           --base-url <address>  address of an OpenAI-compatible API, like http://localhost:11434/v1
+          --cheap-model <id>    a cheaper model that goes first; the main model does what it cannot (not with --batch)
+          --memory <file>       keep translations in this file and do not pay again for text that is in it
           --pages 1,3-5         translate only these pages
-          --batch               Claude only: half the price, but the result takes up to an hour, in rare cases a day
+          --batch               half the price, but the result takes up to an hour, in rare cases a day (Claude, OpenAI, Gemini)
           --parallel <n>        calls at the same time (default: 12)
 
         Environment: ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY or COMPATIBLE_API_KEY, for the provider you use,
@@ -45,6 +47,8 @@ sealed record CommandLine(string Input, string Language, string Output, Translat
                 case "--provider": options.Provider = value; break;
                 case "--model": options.Model = value; break;
                 case "--base-url": options.BaseUrl = value; break;
+                case "--cheap-model": options.CheapModel = value; break;
+                case "--memory": options.Memory = value; break;
                 case "--parallel": options.Parallelism = Number(name, value); break;
                 case "--pages": options.Pages = Pages(name, value); break;
                 default: throw new CommandLineException($"Unknown option {name}");

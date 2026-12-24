@@ -23,7 +23,14 @@ static class TextLayout
     /// PDFs name fonts without spaces: "ComicSansMS" is the family "Comic Sans MS".
     static readonly Dictionary<string, string> Families = SKFontManager.Default.FontFamilies.GroupBy(Compact).ToDictionary(g => g.Key, g => g.First());
     static string Compact(string name) => name.Replace(" ", "").Replace("-", "").ToLowerInvariant();
-    static readonly ConcurrentDictionary<nint, SKShaper> Shapers = new();
+    // A shaper works in a buffer of its own, so every thread has its shapers.
+    [ThreadStatic] static Dictionary<nint, SKShaper>? _shapers;
+    static SKShaper Shaper(SKTypeface face)
+    {
+        var shapers = _shapers ??= [];
+        if (!shapers.TryGetValue(face.Handle, out var shaper)) shapers[face.Handle] = shaper = new SKShaper(face);
+        return shaper;
+    }
 
     public static bool MissingGlyphs(IEnumerable<Run> runs) =>
         runs.Any(r => r.Math is null && r.Text.EnumerateRunes().Any(c => c.Value > 32 && c.Value != 0x200B && !Has(Face(r.Style, c.Value), c.Value)));
@@ -58,7 +65,7 @@ static class TextLayout
     static float Measure(string text, TextStyle s, SKTypeface face, float factor)
     {
         using var font = new SKFont(face, s.Size * factor);
-        return NeedsShaping(text) ? Shapers.GetOrAdd(face.Handle, _ => new SKShaper(face)).Shape(text, font).Width : font.MeasureText(text);
+        return NeedsShaping(text) ? Shaper(face).Shape(text, font).Width : font.MeasureText(text);
     }
 
     public static float Width(Run run) => Split([run]).Sum(p => Measure(p.Text, p.Style, p.Face, 1));
@@ -276,7 +283,7 @@ static class TextLayout
                 else
                 {
                     using var font = new SKFont(face, style.Size * laid.Factor) { Subpixel = true, Embolden = style.Bold && !face.IsBold };
-                    if (NeedsShaping(text)) canvas.DrawShapedText(Shapers.GetOrAdd(face.Handle, _ => new SKShaper(face)), text, at, line, SKTextAlign.Left, font, paint);
+                    if (NeedsShaping(text)) canvas.DrawShapedText(Shaper(face), text, at, line, SKTextAlign.Left, font, paint);
                     else canvas.DrawText(text, at, line, SKTextAlign.Left, font, paint);
                 }
                 if (!style.Underlined && style.Link == 0) continue;

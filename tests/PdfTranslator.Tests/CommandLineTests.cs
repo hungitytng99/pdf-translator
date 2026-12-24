@@ -17,11 +17,13 @@ public sealed class CommandLineTests
     public void Reads_the_options()
     {
         var options = CommandLine.Parse(["a.pdf", "French", "--pages", "1,3-5", "--ocr", "Never", "--terms", "off", "--batch",
-            "--provider", "gemini", "--model", "m", "--base-url", "http://localhost", "--parallel", "3", "--source", "German"]).Options;
+            "--provider", "gemini", "--model", "m", "--base-url", "http://localhost", "--parallel", "3", "--source", "German",
+            "--cheap-model", "small", "--memory", "memory.jsonl"]).Options;
         Assert.Equal([1, 3, 4, 5], options.Pages!.Order());
         Assert.Equal(OcrMode.Never, options.Ocr);
         Assert.False(options.AutoTerms);
         Assert.True(options.Batch);
+        Assert.Equal(("small", "memory.jsonl"), (options.CheapModel, options.Memory));
         Assert.Equal(("gemini", "m", "http://localhost", 3, "German"), (options.Provider, options.Model, options.BaseUrl, options.Parallelism, options.SourceLanguage));
     }
 

@@ -1,0 +1,53 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R  >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+5 0 obj
+<<  /Length 1670 >>
+stream
+BT /F1 14 Tf 72 780 Td (Plain string shown with the simple operator) Tj ET
+BT /F1 12 Tf 72 750 Td [(Ar) -20 (ray of pie) 10 (ces with small shifts between them)] TJ ET
+BT /F1 12 Tf 14 TL 72 720 Td (First line of a pair) Tj (Second line shown by the quote operator) ' ET
+BT /F1 12 Tf 14 TL 72 680 Td (Start of the next pair) Tj 2 1 (Third form with the double quote operator) " ET
+BT /F1 12 Tf 72 640 Td <48657820737472696E67207772697474656E206173206E756D62657273> Tj ET
+BT /F1 12 Tf 72 610 Td (Escapes: \(round brackets\), a back\\slash and octal \101\102\103) Tj ET
+BT /F1 12 Tf 72 580 Td (Nested (balanced (brackets)) inside one string) Tj ET
+% a comment with (Tj) inside ) BT ET that must be skipped
+BT /F1 12 Tf 72 550 Td (Text after a comment line) Tj ET
+/Span << /ActualText (Tj \) BT) /Lang (en-US) >> BDC BT /F1 12 Tf 72 520 Td (Marked content with a property list) Tj ET EMC
+q 60 0 0 20 72 470 cm BI /W 6 /H 2 /BPC 8 /CS /G ID (Tj) ET BT (
+EI Q
+BT /F1 12 Tf 72 440 Td (Text after a small inline picture) Tj ET
+BT /F1 12 Tf 1 0 0 1 72 410 Tm (Placed with a matrix, ) Tj (two strings in one text object) Tj ET
+BT /F1 12 Tf 72 380 Td 2 Tc 5 Tw (Letter and word spacing set wide) Tj 0 Tc 0 Tw ET
+BT /F1 12 Tf 72 350 Td 60 Tz (Condensed to sixty percent of the normal width) Tj 100 Tz ET
+BT /F1 12 Tf 72 320 Td (Normal, ) Tj 5 Ts /F1 8 Tf (raised note) Tj 0 Ts /F1 12 Tf ( and normal again) Tj ET
+BT /F1 12 Tf 0.9 0.1 0.1 rg 72 290 Td (Red words, ) Tj 0 0.4 0.8 rg (blue words, ) Tj 0 g (black words) Tj ET
+BT /F1 12 Tf 72 260 Td 1 Tr 0.5 w (Outline only, drawn with a stroke) Tj 0 Tr ET
+BT /F1 12 Tf 72 230 Td 3 Tr (Invisible words in render mode three) Tj 0 Tr ET
+
+endstream
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000121 00000 n 
+0000000248 00000 n 
+0000000345 00000 n 
+trailer
+<< /Size 6 /Root 1 0 R >>
+startxref
+2068
+%%EOF

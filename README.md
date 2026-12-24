@@ -77,7 +77,9 @@ flowchart LR
 - **Output is short.** It is the expensive part, so the model returns line numbers and translations, never the original text or coordinates of real text.
 - **Pictures are read only where needed:** on pages with large pictures or scans.
 - **Repeated forms on a page are translated once.**
-- **Batch mode** halves the price when you can wait. Claude only, for now.
+- **Batch mode** halves the price when you can wait: Claude, OpenAI and Gemini.
+- **A cheaper model can go first** (`--cheap-model`). It says whether the picture of a page has any text to translate, and it translates the text. The main model reads the pictures that have text and redoes what fails the checks.
+- **A translation memory** (`--memory`) keeps translations by the exact text they translate. The next version of a document then costs what has changed.
 
 ## Providers
 
@@ -102,7 +104,7 @@ What differs between providers is handled in one place each:
 |---|---|---|---|---|
 | Positions in pictures | pixels | pixels | thousandths, y first | pixels |
 | JSON schema | enforced | enforced | enforced | also written into the prompt, checked, asked again |
-| Batch at half price | yes | not yet | not yet | no |
+| Batch at half price | yes | yes | yes | no |
 | Another model when a page is declined | yes | no | no | no |
 
 ### Add a provider
@@ -132,7 +134,9 @@ You pay the provider for the tokens of each request. The cost depends mostly on 
 - The cost so far is shown while the tool runs, and the total at the end.
 - To estimate a large document, translate a few typical pages first: `--pages 1,10-12`.
 - Smaller models have a lower price, but they can lose or misplace text on dense pages. Compare a few pages before you choose one with `--model`.
-- `--batch` halves the price when you can wait (Claude only).
+- `--batch` halves the price when you can wait (Claude, OpenAI, Gemini).
+- `--cheap-model <id>` lets a cheaper model go first. Its translation of a page stands when it names every line once, leaves almost none out, changes no number and did translate; otherwise the main model translates that part again, and both are paid. These checks find a reply that is broken, not one that is merely worse, so compare a few pages first. The model can belong to another provider. Not together with `--batch`.
+- `--memory <file>` keeps every translated block of text in a file, one per line, and takes from it what is the same text again: on a later page, in a later run or in the next version of the document. Only whole blocks with exactly the same text are taken. Blocks with a passage in another style (bold words, links) are always asked for again. A memory serves the language, model and glossary it was filled with.
 
 ## Install
 
@@ -170,7 +174,9 @@ This writes `manual.French.pdf`. Progress, cost and time are shown while it runs
 | `--model <id>` | Default: the default model of the provider |
 | `--base-url <address>` | Address of an OpenAI-compatible API, or of a proxy |
 | `--pages 1,3-5` | Translate only these pages |
-| `--batch` | Claude only. Half the price, but the result can take up to an hour, in rare cases a day |
+| `--batch` | Half the price, but the result can take up to an hour, in rare cases a day. Claude, OpenAI and Gemini |
+| `--cheap-model <id>` | A cheaper model goes first, the main model does what it cannot. See [Cost](#cost) |
+| `--memory <file>` | Keep translations in this file and do not pay again for text that is in it. See [Cost](#cost) |
 | `--parallel 12` | Requests at the same time. Lower it when you hit rate limits (429) |
 
 | Environment variable | Meaning |

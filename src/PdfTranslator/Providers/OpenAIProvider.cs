@@ -7,7 +7,7 @@ using OpenAI.Responses;
 
 namespace PdfTranslator;
 
-/// <summary>GPT models through OpenAI's Responses API.</summary>
+/// <summary>GPT models through OpenAI's Responses API, and its Batch API for requests that can wait.</summary>
 public static class OpenAIProvider
 {
     public static ProviderInfo Info { get; } = new(["openai", "chatgpt", "gpt"], "gpt-6.2-sol", "OPENAI_API_KEY", ["gpt-", "o3", "o4"], Create);
@@ -20,7 +20,7 @@ public static class OpenAIProvider
         var options = new ResponsesClientOptions { NetworkTimeout = TimeSpan.FromMinutes(10), RetryPolicy = new ClientRetryPolicy(6) };
         if (s.BaseUrl != null) options.Endpoint = new Uri(s.BaseUrl);
         var client = new ResponsesClient(new ApiKeyCredential(s.ApiKey), options).AsIChatClient(s.Model);
-        return new ChatClientProvider(client, s.Model, Limits, configure: o =>
+        var single = new ChatClientProvider(client, s.Model, Limits, configure: o =>
         {
             o.Reasoning = new() { Effort = ReasoningEffort.Medium };
             o.AdditionalProperties = new() { ["strict"] = true };
@@ -33,5 +33,6 @@ public static class OpenAIProvider
             if (response.Usage is { } u)
                 update.Contents.Add(new UsageContent(new() { InputTokenCount = u.InputTokenCount, OutputTokenCount = u.OutputTokenCount, TotalTokenCount = u.TotalTokenCount }));
         });
+        return new OpenAIBatchProvider(single, new HttpClient { Timeout = TimeSpan.FromMinutes(10) }, (s.BaseUrl ?? "https://api.openai.com/v1").TrimEnd('/'), s.ApiKey);
     }
 }

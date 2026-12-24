@@ -9,4 +9,8 @@
     <ProjectReference Include="../../src/PdfTranslator/PdfTranslator.csproj" />
     <ProjectReference Include="../../src/PdfTranslator.Cli/PdfTranslator.Cli.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- The documents of the corpus tests and what was recorded for them. -->
+    <None Update="Corpus/documents/**;Corpus/baseline.tsv;Corpus/scripts.txt" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>
