@@ -8,38 +8,70 @@ namespace PdfTranslator;
 /// <param name="blank">the document without its text</param>
 sealed class PageTranslator(byte[] source, byte[] blank, DocumentFacts facts, ModelTranslator model, BatchJobs jobs, bool batch, Progress progress)
 {
+    // The pictures of a page are about a hundred megabytes. A batch starts all pages at once, so only some of them read their pictures at a time.
+    static readonly int Together = Math.Clamp(Environment.ProcessorCount, 1, 8);
+    readonly SemaphoreSlim _reading = new(Together);
+
     public async Task TranslateAsync(PageWork p, CancellationToken ct)
     {
-        using var picture = PageRenderer.Render(source, p);
-        using var original = PageRenderer.Smaller(picture);
-        var clean = PageRenderer.Render(blank, p);
-        p.Clean = new Raster(clean, clean.Width / p.Width);
-        // Hidden text is the OCR layer of a scan: the picture itself is read instead.
-        p.Lines = PageText.Lines(p.Letters.Where(l => !p.Hidden.Contains(l.TextSequence) && !p.Unreadable.Contains(l.TextSequence)), p.Height, p.Clean.HasRule,
-            p.Clean.Underlines, p.Links.Select(l => (l.Box, l.Id)).ToList(), p.Clean.HasBorder);
-        MatchColors(p, new Raster(picture, p.Clean.Scale));
-        // A footer partly covered by a drawing: translating the piece that sticks out would leave two languages in one line.
-        p.Cut = Enumerable.Range(0, p.Lines.Count).Where(i => p.Lines[i] is var l && facts.Furniture.Any(f => f.Text.Length > l.Text.Length && f.Text.Contains(l.Text) && f.Box.Contains(l.Box.MidX, l.Box.MidY))
-            // A formula on its own line stays where it is.
-            || p.Lines[i].Formulas.Any() && !p.Lines[i].Runs.Any(r => r.Math is null && r.Text.Any(char.IsLetter))).ToHashSet();
+        using var pictures = new Pictures(source, blank, p);
+        Task<TextReply> text;
+        Task<ImageReply> images;
+        await _reading.WaitAsync(ct);
+        try
+        {
+            using (var picture = PageRenderer.Render(source, p))
+            {
+                pictures.Keep(PageRenderer.Smaller(picture));
+                p.Clean = pictures.Clean(clean => clean);
+                // Hidden text is the OCR layer of a scan: the picture itself is read instead.
+                p.Lines = PageText.Lines(p.Letters.Where(l => !p.Hidden.Contains(l.TextSequence) && !p.Unreadable.Contains(l.TextSequence)), p.Height, p.Clean.HasRule,
+                    p.Clean.Underlines, p.Links.Select(l => (l.Box, l.Id)).ToList(), p.Clean.HasBorder);
+                using var seen = new Raster(picture, p.Clean.Scale);
+                MatchColors(p, seen);
+            }
+            // A footer partly covered by a drawing: translating the piece that sticks out would leave two languages in one line.
+            p.Cut = Enumerable.Range(0, p.Lines.Count).Where(i => p.Lines[i] is var l && facts.Furniture.Any(f => f.Text.Length > l.Text.Length && f.Text.Contains(l.Text) && f.Box.Contains(l.Box.MidX, l.Box.MidY))
+                // A formula on its own line stays where it is.
+                || p.Lines[i].Formulas.Any() && !p.Lines[i].Runs.Any(r => r.Math is null && r.Text.Any(char.IsLetter))).ToHashSet();
 
-        var text = p.Lines.Where((_, i) => !p.Cut.Contains(i)).Any(l => l.Text.Any(char.IsLetter))
-            ? TranslateLinesAsync(p, original, ct) : Task.FromResult(p.Text);
-        var images = p.ReadImages ? ReadPicturesAsync(p, ct) : Task.FromResult(p.Images);
+            // Both build their requests, pictures included, before they return.
+            text = p.Lines.Where((_, i) => !p.Cut.Contains(i)).Any(l => l.Text.Any(char.IsLetter))
+                ? TranslateLinesAsync(p, pictures, ct) : Task.FromResult(p.Text);
+            images = p.ReadImages ? ReadPicturesAsync(p, ct) : Task.FromResult(p.Images);
+        }
+        finally
+        {
+            // The replies can take minutes, in a batch hours. Few pages need a picture again after that; for those it is made again.
+            p.Clean = null!;
+            pictures.Release();
+            // No page is reading: the memory that is kept for the next one is not needed while all wait.
+            if (_reading.Release() == Together - 1) Raster.Trim();
+        }
         await jobs.PageReadyAsync(ct);
-        await Task.WhenAll(text, images);
-        (p.Text, p.Images) = (await text, await images);
+        try
+        {
+            await Task.WhenAll(text, images);
+            (p.Text, p.Images) = (await text, await images);
+        }
+        catch (TranslationException e) when (e.FromReply)
+        {
+            // Half a page in the new language would be worse than a page in the old one.
+            p.Failed = e.Message;
+            progress.Page($"page {p.Number}: not translated, {e.Message}", !batch);
+            return;
+        }
         progress.Page($"page {p.Number}: {p.Text.Blocks.Count(b => b.Text.Length > 0)} text blocks, {p.Images.Items.Length} image texts", !batch);
     }
 
-    async Task<TextReply> TranslateLinesAsync(PageWork p, SKBitmap original, CancellationToken ct)
+    async Task<TextReply> TranslateLinesAsync(PageWork p, Pictures pictures, CancellationToken ct)
     {
         string[] described = StyleTags.Describe(p);
         var ids = Enumerable.Range(0, p.Lines.Count).Where(i => !p.Cut.Contains(i)).ToList();
         var parts = PageParts.Split(p.Lines, ids, p.Clean);
         var (first, repeats) = PageParts.FindRepeats(p.Lines, parts);
         Task<TextReply> Ask(IEnumerable<int> lines, string part, bool batch) =>
-            model.TranslateTextAsync(p.Number, string.Join('\n', lines.Select(i => described[i])), original, p.Before, p.After, part, batch, ct);
+            pictures.Original(original => model.TranslateTextAsync(p.Number, string.Join('\n', lines.Select(i => described[i])), original, p.Before, p.After, part, batch, ct));
 
         var replies = await Task.WhenAll(first.Select((part, n) => Ask(part, parts.Count == 1 ? "" : $"-{n + 1}", true)).ToList());
         var blocks = replies.SelectMany(r => r.Blocks).ToList();
@@ -55,11 +87,12 @@ sealed class PageTranslator(byte[] source, byte[] blank, DocumentFacts facts, Mo
             missing = ids.Where(i => !answered.Contains(i) && (missing.Contains(i) || repeats.Any(part => part.Contains(i)))).ToList();
             blocks.AddRange((await Ask(missing, round == 0 ? "-rest" : "-rest2", false)).Blocks);
         }
-        return new([.. JoinCells(p, blocks)]);
+        return new([.. JoinCells(p, blocks, (rect, vertical) => pictures.Clean(clean => clean.HasRule(rect, vertical)))]);
     }
 
     /// A translated title and an unchanged code below it, like "Invoice" and "(A4)", are one cell. Left apart, the taller new text would run into the kept line.
-    static List<TextBlockResult> JoinCells(PageWork p, List<TextBlockResult> blocks)
+    /// <param name="hasRule">is there a drawn line in this rectangle of the page</param>
+    static List<TextBlockResult> JoinCells(PageWork p, List<TextBlockResult> blocks, Func<SKRect, bool, bool> hasRule)
     {
         var valid = blocks.Where(b => b.Lines.Length > 0 && b.Lines.All(i => i >= 0 && i < p.Lines.Count && p.Lines[i].Angle == 0)).ToList();
         var kept = valid.Where(b => string.IsNullOrWhiteSpace(b.Text) && b.Lines.Length == 1 && p.Lines[b.Lines[0]].Text.Any(char.IsLetter)).ToList();
@@ -72,7 +105,7 @@ sealed class PageTranslator(byte[] source, byte[] blank, DocumentFacts facts, Mo
                 float height = Math.Min(above.Height, line.Box.Height), gap = line.Box.Top - above.Bottom;
                 return b.Lines.Length <= 2 && gap > -0.5f * height && gap < 0.35f * height && Math.Abs(above.MidX - line.Box.MidX) < height
                     && Math.Max(above.Height, line.Box.Height) < 1.6f * height
-                    && !p.Clean.HasRule(new(Math.Min(above.Left, line.Box.Left), above.MidY, Math.Max(above.Right, line.Box.Right), line.Box.MidY), false);
+                    && !hasRule(new(Math.Min(above.Left, line.Box.Left), above.MidY, Math.Max(above.Right, line.Box.Right), line.Box.MidY), false);
             }
             int at = blocks.FindIndex(b => !string.IsNullOrWhiteSpace(b.Text) && valid.Contains(b) && SameCell(b));
             if (at < 0) continue;
@@ -120,6 +153,61 @@ sealed class PageTranslator(byte[] source, byte[] blank, DocumentFacts facts, Mo
             return model.TranslateImageAsync(p.Number, strip, s.Top, $"-{n + 1}", ct); // encodes the picture before it returns
         }).ToList());
         return new(replies.SelectMany(r => r.Items).ToArray());
+    }
+
+    /// <summary>
+    /// The pictures of one page: the page as the model sees it, and the page without its text.
+    /// They can be let go at any time. Whoever asks for one afterwards gets it made again.
+    /// </summary>
+    sealed class Pictures(byte[] source, byte[] blank, PageWork p) : IDisposable
+    {
+        readonly object _lock = new();
+        SKBitmap? _original, _blank;
+        Raster? _clean;
+
+        public void Keep(SKBitmap original)
+        {
+            lock (_lock) _original = original;
+        }
+
+        public T Original<T>(Func<SKBitmap, T> use)
+        {
+            lock (_lock)
+            {
+                if (_original is null)
+                {
+                    using var picture = PageRenderer.Render(source, p);
+                    _original = PageRenderer.Smaller(picture);
+                }
+                return use(_original);
+            }
+        }
+
+        public T Clean<T>(Func<Raster, T> use)
+        {
+            lock (_lock)
+            {
+                if (_clean is null)
+                {
+                    _blank = PageRenderer.Render(blank, p);
+                    _clean = new Raster(_blank, _blank.Width / p.Width);
+                }
+                return use(_clean);
+            }
+        }
+
+        public void Release()
+        {
+            lock (_lock)
+            {
+                _original?.Dispose();
+                _clean?.Dispose();
+                _blank?.Dispose();
+                (_original, _clean, _blank) = (null, null, null);
+            }
+        }
+
+        public void Dispose() => Release();
     }
 
     /// The file gives a colour before transparency is applied, and none for patterns. The page shows the real one.

@@ -16,10 +16,14 @@ sealed class PageWork
     public List<Line> Lines = [];
     public HashSet<int> Cut = []; // lines that are not offered for translation
     public List<TextStyle> Styles = [];
+    /// The page without its text, as pixels. Set only while the page is read and while it is composed.
     public Raster Clean = null!;
     public TextReply Text = new([]);
     public ImageReply Images = new([]);
     public HashSet<int> Remove = [];
+    public List<string> Notes = []; // text of the page that is left out, for the review list
+    public bool OldLayer; // has text that is never drawn, like the text layer of a scan: it stays as it is
+    public string? Failed; // why the model gave no usable reply for this page: it stays as it is
     public HashSet<int> Unreadable = []; // letters without a character code: their picture is read instead
     public required PageFrame Frame;
     public List<PageLink> Links = [];

@@ -1,7 +1,12 @@
 namespace PdfTranslator;
 
 public enum OcrMode { Auto, Always, Never }
-public sealed class TranslationException(string message, Exception? inner = null) : Exception(message, inner);
+public sealed class TranslationException(string message, Exception? inner = null) : Exception(message, inner)
+{
+    /// The model answered, but with nothing that can be used: it declined, was cut off or kept breaking the agreed form.
+    /// That costs one page, not the document.
+    internal bool FromReply { get; init; }
+}
 public sealed record TranslationResult(string OutputPath, IReadOnlyList<string> Warnings, UsageReport Usage);
 
 public sealed class TranslateOptions

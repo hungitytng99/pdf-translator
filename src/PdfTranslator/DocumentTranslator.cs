@@ -18,12 +18,44 @@ public sealed class DocumentTranslator(TranslateOptions options)
         Usage = new();
         var progress = new Progress(options.Log, Usage);
         try { return await RunAsync(input, language, output, progress, ct); }
+        // What the libraries for reading and writing PDF throw on a file they do not understand says nothing to the user as it is.
+        catch (Exception e) when (e is not (TranslationException or OperationCanceledException or IOException or UnauthorizedAccessException or HttpRequestException or OutOfMemoryException))
+        {
+            throw new TranslationException($"This file could not be processed ({e.GetType().Name}: {e.Message}). Saving it again with another PDF program often repairs it.", e);
+        }
         finally
         {
+            Raster.Trim();
             progress.Finish();
             string csv = output + ".usage.csv";
             try { Usage.AppendCsv(csv); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { progress.Say($"Could not write {csv}: {e.Message}"); }
+        }
+    }
+
+    static (SKPicture Sheet, ReviewList Notes, List<(string Source, string Result)> Set) Compose(PageWork p, byte[] blank)
+    {
+        var notes = new ReviewList();
+        using var recorder = new SKPictureRecorder();
+        var canvas = recorder.BeginRecording(new SKRect(0, 0, p.Width, p.Height));
+        if (p.Failed is not null)
+        {
+            notes.Add($"Page {p.Number} was not translated and is left as it was. {p.Failed}");
+            return (recorder.EndRecording(), notes, []);
+        }
+        // Rendered again, which takes far less time and memory than keeping the pictures of all pages since they were read.
+        using var clean = PageRenderer.Render(blank, p);
+        p.Clean = new Raster(clean, clean.Width / p.Width);
+        try
+        {
+            var composer = new PageComposer(p, canvas, notes);
+            composer.Compose();
+            return (recorder.EndRecording(), notes, composer.Set);
+        }
+        finally
+        {
+            p.Clean.Dispose();
+            p.Clean = null!;
         }
     }
 
@@ -64,29 +96,57 @@ public sealed class DocumentTranslator(TranslateOptions options)
         int parallel = Math.Max(1, options.Batch ? pages.Count : options.Parallelism);
         await Parallel.ForEachAsync(pages, new ParallelOptions { MaxDegreeOfParallelism = parallel, CancellationToken = ct }, async (p, token) => await translator.TranslateAsync(p, token));
         await jobs.CleanUpAsync();
+        // A model that declines everything has translated nothing: that is a failure, not a document to review.
+        if (pages.Count > 0 && pages.All(p => p.Failed is not null)) throw new TranslationException(pages[0].Failed!);
 
         progress.Step("writing", "setting the new text and writing the file", pages.Count);
-        using var overlay = Compose(pages, terms, review, progress);
+        using var overlay = Compose(pages, blank, terms, review, progress);
         byte[] stripped = TextRemover.Remove(source, pages.ToDictionary(p => p.Number, p => p.Remove), pages, formulas: true);
         TextRemover.Check(stripped, pages, p => p.Letters.Where(l => !p.Remove.Contains(l.TextSequence)), review);
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(output))!);
         DocumentWriter.Save(stripped, overlay, pages, await titles, output);
 
+        foreach (var p in pages) foreach (string note in p.Notes) review.Add($"Page {p.Number}: {note}.");
+        if (pages.Where(p => p.OldLayer).Select(p => p.Number).ToList() is { Count: > 0 } old)
+            review.Add($"Page {string.Join(", ", old)}: the text layer that is never drawn (of a scan, for search and copy) is still in the old language.");
         terms.Report(review);
         await review.SaveAsync(output, ct);
         return new(output, review.Items, Usage);
     }
 
     /// The new text layer is one PDF with a page per translated page, so fonts are embedded once.
-    static MemoryStream Compose(List<PageWork> pages, TermList terms, ReviewList review, Progress progress)
+    static MemoryStream Compose(List<PageWork> pages, byte[] blank, TermList terms, ReviewList review, Progress progress)
     {
         var overlay = new MemoryStream();
         using var doc = SKDocument.CreatePdf(overlay);
-        foreach (var p in pages)
+        // Pages are set side by side, each on a sheet of its own. The sheets go into the document in the order of the pages,
+        // and so do the notes for the review: the result does not depend on which page is ready first.
+        int together = Math.Clamp(Environment.ProcessorCount, 1, 8);
+        for (int from = 0; from < pages.Count; from += 2 * together)
         {
-            new PageComposer(p, doc.BeginPage(p.Width, p.Height), terms, review).Compose();
-            doc.EndPage();
-            progress.Quiet();
+            var sheets = new (SKPicture Sheet, ReviewList Notes, List<(string Source, string Result)> Set)[Math.Min(2 * together, pages.Count - from)];
+            try
+            {
+                Parallel.For(0, sheets.Length, new ParallelOptions { MaxDegreeOfParallelism = together }, i =>
+                {
+                    sheets[i] = Compose(pages[from + i], blank);
+                    progress.Quiet();
+                });
+            }
+            catch (AggregateException e) when (e.InnerException is not null)
+            {
+                foreach (var s in sheets) s.Sheet?.Dispose();
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e.InnerException).Throw();
+            }
+            for (int i = 0; i < sheets.Length; i++)
+            {
+                var p = pages[from + i];
+                using var sheet = sheets[i].Sheet;
+                doc.BeginPage(p.Width, p.Height).DrawPicture(sheet);
+                doc.EndPage();
+                foreach (string note in sheets[i].Notes.Items) review.Add(note);
+                foreach (var (source, result) in sheets[i].Set) terms.Check(p.Number, source, result);
+            }
         }
         doc.Close();
         return overlay;

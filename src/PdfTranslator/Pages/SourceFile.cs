@@ -9,10 +9,17 @@ static class SourceFile
 {
     public static async Task<byte[]> ReadAsync(string path, CancellationToken ct) => Path.GetExtension(path).ToLowerInvariant() switch
     {
-        ".pdf" => await File.ReadAllBytesAsync(path, ct),
+        ".pdf" => FromHeader(await File.ReadAllBytesAsync(path, ct)),
         ".png" or ".jpg" or ".jpeg" or ".webp" => ImageToPdf(path),
         var ext => throw new TranslationException($"Unsupported file type '{ext}'. Supported: pdf, png, jpg, webp."),
     };
+
+    /// Mail programs and scanners sometimes write a few lines before the PDF starts. Viewers skip them; not every library does.
+    static byte[] FromHeader(byte[] file)
+    {
+        int at = file.AsSpan(0, Math.Min(file.Length, 1024)).IndexOf("%PDF-"u8);
+        return at > 0 ? file[at..] : file;
+    }
 
     /// A PDF can forbid changes. Only its owner password lifts that.
     public static byte[] Unlock(byte[] source, string? password)

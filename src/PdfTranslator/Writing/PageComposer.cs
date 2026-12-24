@@ -8,8 +8,10 @@ namespace PdfTranslator;
 /// Sets the new text of one page. It first decides for every text where it stands and how it looks, then finds the room for it.
 /// </summary>
 /// <param name="canvas">page of the new text layer</param>
-sealed class PageComposer(PageWork p, SKCanvas canvas, TermList terms, ReviewList review)
+sealed class PageComposer(PageWork p, SKCanvas canvas, ReviewList review)
 {
+    /// Every text of the page with its translation as it was set, for the check of the recurring terms.
+    public readonly List<(string Source, string Result)> Set = [];
     readonly List<Placed> _placed = [];
     readonly List<Line> _kept = []; // lines that stay as they are
     readonly HashSet<int> _used = []; // lines that the reply mentions
@@ -18,6 +20,11 @@ sealed class PageComposer(PageWork p, SKCanvas canvas, TermList terms, ReviewLis
     public void Compose()
     {
         p.Remove.UnionWith(p.Invisible);
+        string unseen = string.Concat(p.Letters.Where(l => p.Invisible.Contains(l.TextSequence)).Select(l => l.Value)).Trim();
+        if (unseen.Any(char.IsLetter)) Warn(unseen, "cannot be seen on the page (it is covered, outside the page or on a layer that is switched off): removed, not translated");
+        // One letter per line, each turned differently: text that follows a curve. It cannot be set again along the curve.
+        var curved = p.Lines.Where(l => l.Angle != 0 && l.Text.Trim().Length == 1 && char.IsLetter(l.Text.Trim(), 0)).ToList();
+        if (curved.Count >= 5 && curved.Select(l => l.Angle).Distinct().Count() >= 3) Warn(string.Concat(curved.Select(l => l.Text.Trim())), "follows a curve, letter by letter: left as it is");
         PlaceBlocks();
         KeepTheRest();
         int fromText = _placed.Count;
@@ -165,7 +172,7 @@ sealed class PageComposer(PageWork p, SKCanvas canvas, TermList terms, ReviewLis
             if (TextLayout.MissingGlyphs(t.Runs)) Warn(t.Source, "needs a font that is not installed");
             string result = string.Concat(t.Runs.Select(r => r.Text));
             if (!SameNumbers(t.Source, result)) Warn(t.Source, $"has different numbers in the translation: \"{result}\"");
-            terms.Check(p.Number, t.Source, result);
+            Set.Add((t.Source, result));
         }
     }
 

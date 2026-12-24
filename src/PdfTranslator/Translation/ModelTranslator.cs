@@ -125,8 +125,8 @@ sealed class ModelTranslator(TranslateOptions options, string language, string c
 
     async Task<T> AskAsync<TWire, T>(string name, SKBitmap? image, string prompt, string schema, Func<TWire, T> read, bool batch, CancellationToken ct)
     {
-        using var encoded = image?.Encode(SKEncodedImageFormat.Png, 100);
-        byte[]? png = encoded?.ToArray();
+        byte[]? png;
+        using (var encoded = image?.Encode(SKEncodedImageFormat.Png, 100)) png = encoded?.ToArray(); // not kept while the reply is awaited
         string key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
             string.Join('\0', provider.Model, SystemPrompt, prompt, schema, png is null ? "" : Convert.ToBase64String(png)))))[..12].ToLowerInvariant();
         string id = $"{name}-{key}", cacheFile = Path.Combine(cacheDir, id + ".json");
@@ -172,8 +172,8 @@ sealed class ModelTranslator(TranslateOptions options, string language, string c
                 var reply = await provider.AskAsync(request, () => mine.TrySetResult(), ct);
                 Record(reply, false);
                 if (reply.End == ReplyEnd.Complete && await Store(reply) is (true, var value)) return value!;
-                if (reply.End == ReplyEnd.Failed) throw new TranslationException($"{name}: {provider.Model} stopped with '{reply.Reason}'.");
-                if (attempt == 3) throw new TranslationException($"{name}: {provider.Model} did not reply in the agreed form, three times.");
+                if (reply.End == ReplyEnd.Failed) throw new TranslationException($"{name}: {provider.Model} stopped with '{reply.Reason}'.") { FromReply = true };
+                if (attempt == 3) throw new TranslationException($"{name}: {provider.Model} did not reply in the agreed form, three times.") { FromReply = true };
             }
         }
         finally { mine.TrySetResult(); _slots.Release(); }

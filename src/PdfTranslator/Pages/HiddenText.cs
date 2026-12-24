@@ -27,10 +27,12 @@ static class HiddenText
     }
 
     /// The pixels of a page picture. One copy per picture: asking the bitmap for each pixel is slow.
-    public sealed record Picture(SKColor[] Pixels, int Width, int Height)
+    public sealed record Picture(SKColor[] Pixels, int Width, int Height) : IDisposable
     {
-        public Picture(SKBitmap b) : this(b.Pixels, b.Width, b.Height) { }
+        public Picture(SKBitmap b) : this(Raster.Read(b), b.Width, b.Height) { }
         public SKColor GetPixel(int x, int y) => Pixels[y * Width + x];
+        /// Hands the pixels on to the next picture. This one must not be used afterwards.
+        public void Dispose() => Raster.HandOn(Pixels);
     }
 
     /// Number of letters that can be seen.

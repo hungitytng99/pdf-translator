@@ -47,8 +47,9 @@ The tests draw their own documents and talk to a local stand-in for the APIs: no
 | `DocumentTest` | base class: translates a document and reads the result |
 | `Samples`, `RawPdf` | the documents. `RawPdf` writes a page command by command, for what drawing libraries do not produce |
 | `FakeModels` | the stand-in for the providers. Set `Reply` to answer something special |
+| `CorpusTests`, `StandInModel` | runs every document in `Corpus/documents` through the library and compares with a recorded baseline. See [the corpus](tests/PdfTranslator.Tests/Corpus/README.md) |
 
-Translate a whole document and check the result as a reader would see it, rather than calling single methods. Add a new kind of document to `Samples` or draw it in the test: never add a file.
+Translate a whole document and check the result as a reader would see it, rather than calling single methods. Add a new kind of document to `Samples` or draw it in the test. The only files are those of the corpus, for documents that only another program can write, such as a browser's print: they are made for the tests, never taken from a real document.
 
 ## Where things are
 
