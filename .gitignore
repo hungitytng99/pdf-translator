@@ -1,0 +1,30 @@
+# Build
+bin/
+obj/
+artifacts/
+TestResults/
+
+# Editors and systems
+.vs/
+.vscode/
+.idea/
+*.user
+.DS_Store
+
+# Keys
+.env
+.env.*
+appsettings.*.json
+
+# Documents and results: may be confidential, never commit them
+demo/
+*.pdf
+*.png
+*.jpg
+*.jpeg
+*.webp
+!docs/**/*.png
+*.cache/
+*.glossary.txt
+*.review.txt
+*.usage.csv
