@@ -8,19 +8,19 @@ namespace PdfTranslator.Tests;
 
 public sealed class TranslationTests : IDisposable
 {
-    readonly FakeModels _claude = new();
+    readonly FakeModels _models = new();
     readonly string _folder = Directory.CreateTempSubdirectory("pdf-translator-").FullName;
     readonly ITestOutputHelper _log;
 
     public TranslationTests(ITestOutputHelper log) => _log = log;
 
-    public void Dispose() { _claude.Dispose(); Directory.Delete(_folder, true); }
+    public void Dispose() { _models.Dispose(); Directory.Delete(_folder, true); }
 
     string Out => Path.Combine(_folder, "out.pdf");
 
     TranslateOptions Options(Action<TranslateOptions>? change = null)
     {
-        var options = new TranslateOptions { ApiKey = "fake-key", BaseUrl = _claude.Url, BatchPollSeconds = 1, Log = _log.WriteLine };
+        var options = new TranslateOptions { ApiKey = "fake-key", BaseUrl = _models.Url, BatchPollSeconds = 1, Log = _log.WriteLine };
         change?.Invoke(options);
         return options;
     }
@@ -93,7 +93,7 @@ public sealed class TranslationTests : IDisposable
     [Fact]
     public async Task Shapes_joined_scripts()
     {
-        _claude.Reply = r => r.Kind == "text" ? FakeModels.Translate(FakeModels.Lines(r.Prompt), t => t.StartsWith("Consignes") ? "تعليمات السلامة" : t) : null;
+        _models.Reply = r => r.Kind == "text" ? FakeModels.Translate(FakeModels.Lines(r.Prompt), t => t.StartsWith("Consignes") ? "تعليمات السلامة" : t) : null;
         await new DocumentTranslator(Options()).TranslateAsync(Samples.Pdf(_folder), "Arabic", Out);
         Assert.Contains(Pages(Out)[0], c => c is >= '\u0600' and <= '\u06FF' or >= '\uFB50' and <= '\uFEFC');
     }
@@ -115,10 +115,10 @@ public sealed class TranslationTests : IDisposable
     {
         string input = Samples.Pdf(_folder);
         var first = await Translate(input);
-        int sent = _claude.Requests.Count;
+        int sent = _models.Requests.Count;
         var second = await Translate(input);
         Assert.True(first.Usage.CostUsd > 0);
-        Assert.Equal(sent, _claude.Requests.Count);
+        Assert.Equal(sent, _models.Requests.Count);
         Assert.Equal(0, second.Usage.CostUsd);
         Assert.Equal(sent, second.Usage.CachedReplies);
     }
@@ -127,7 +127,7 @@ public sealed class TranslationTests : IDisposable
     public async Task Asks_again_for_a_line_that_the_reply_left_out()
     {
         int left = 0;
-        _claude.Reply = r =>
+        _models.Reply = r =>
         {
             var lines = FakeModels.Lines(r.Prompt);
             if (r.Kind != "text" || !lines.Any(l => l.Text.StartsWith("Tighten")) || Interlocked.Increment(ref left) > 1) return null;
@@ -141,7 +141,7 @@ public sealed class TranslationTests : IDisposable
     [Fact]
     public async Task Reports_a_number_that_changed()
     {
-        _claude.Reply = r => r.Kind == "text" ? FakeModels.Translate(FakeModels.Lines(r.Prompt), t => t.Replace("25", "52")) : null;
+        _models.Reply = r => r.Kind == "text" ? FakeModels.Translate(FakeModels.Lines(r.Prompt), t => t.Replace("25", "52")) : null;
         var result = await Translate(Samples.Pdf(_folder));
         Assert.Contains(result.Warnings, w => w.Contains("different numbers"));
         Assert.True(File.Exists(Out + ".review.txt"));
@@ -161,7 +161,7 @@ public sealed class TranslationTests : IDisposable
     {
         var result = await Translate(Samples.Pdf(_folder), o => o.Batch = true);
         Assert.Contains("Consignes de sécurité", Pages(Out)[0]);
-        var batched = _claude.Requests.Where(r => r.Batched).ToList();
+        var batched = _models.Requests.Where(r => r.Batched).ToList();
         Assert.NotEmpty(batched);
         Assert.All(batched, r => Assert.False(r.Body.TryGetProperty("fallbacks", out _))); // the API declines a batch that has them
         Assert.All(result.Usage.Calls.Where(c => c.Batch), c => Assert.Equal((c with { Batch = false }).CostUsd / 2, c.CostUsd));
@@ -172,7 +172,7 @@ public sealed class TranslationTests : IDisposable
     public async Task Translates_text_inside_a_picture()
     {
         string input = Samples.Picture(_folder, out var ink);
-        _claude.Reply = r =>
+        _models.Reply = r =>
         {
             if (r.Kind != "image") return null;
             // The page may be drawn at another size than the file: the prompt gives the size.
@@ -188,7 +188,7 @@ public sealed class TranslationTests : IDisposable
     [Fact]
     public async Task Reports_a_refusal_and_still_counts_its_cost()
     {
-        _claude.StopReason = "refusal";
+        _models.StopReason = "refusal";
         var translator = new DocumentTranslator(Options());
         var error = await Assert.ThrowsAsync<TranslationException>(() => translator.TranslateAsync(Samples.Pdf(_folder), "French", Out));
         Assert.Contains("refusal", error.Message);
@@ -205,7 +205,7 @@ public sealed class TranslationTests : IDisposable
         string input = Path.Combine(_folder, name);
         File.WriteAllText(input, "not a document");
         await Assert.ThrowsAsync<TranslationException>(() => Translate(input));
-        Assert.Empty(_claude.Requests);
+        Assert.Empty(_models.Requests);
     }
 
     [Theory]

@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call: # the release runs the same checks
 
 permissions:
   contents: read
@@ -25,7 +26,7 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y fonts-liberation fonts-dejavu-core
       - run: dotnet test -c Release
-      - run: dotnet pack src/PdfTranslator -c Release -o artifacts
+      - run: dotnet pack -c Release -o artifacts
       - name: Check for vulnerable packages
         if: runner.os == 'Linux'
         run: |

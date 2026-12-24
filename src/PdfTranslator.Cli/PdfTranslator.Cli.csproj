@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The command line tool. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RollForward>Major</RollForward>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>pdf-translator</ToolCommandName>
+    <PackageId>pdf-translator</PackageId>
+    <Description>Translate PDFs and scans with Claude, GPT, Gemini or other models and keep the page layout: tables, colors, drawings and text inside pictures.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
+    <ProjectReference Include="../PdfTranslator/PdfTranslator.csproj" />
+    <InternalsVisibleTo Include="PdfTranslator.Tests" />
+  </ItemGroup>
+  <!-- The native packages bring debug symbols and rare platforms. With them the tool is too large for nuget.org (250 MB). -->
+  <Target Name="TrimNativeFiles" AfterTargets="ComputeResolvedFilesToPublishList">
+    <ItemGroup>
+      <_Native Include="@(ResolvedFileToPublish)" Condition="$([System.String]::Copy('%(RelativePath)').Replace('\', '/').StartsWith('runtimes/'))" />
+      <_KeptNative Include="@(_Native)" Condition="'%(Extension)' != '.pdb' And $([System.Text.RegularExpressions.Regex]::IsMatch($([System.String]::Copy('%(RelativePath)').Replace('\', '/')), '^runtimes/(win|win-x64|win-arm64|osx|osx-x64|osx-arm64|linux-x64|linux-arm64|linux-musl-x64|linux-musl-arm64)/'))" />
+      <ResolvedFileToPublish Remove="@(_Native)" />
+      <ResolvedFileToPublish Include="@(_KeptNative)" />
+    </ItemGroup>
+  </Target>
+</Project>

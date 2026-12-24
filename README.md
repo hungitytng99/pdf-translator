@@ -119,7 +119,7 @@ var translator = new DocumentTranslator(new TranslateOptions { Provider = "mycom
 
 **There is none, or you need something special.** Implement `IModelProvider`, and `IBatchProvider` if it has batches. `ClaudeProvider` is an example of both.
 
-To add one to this project, put it in its own file under `Providers/` and add it to the list in `ModelProviders.cs`. Prices go into the table in `Usage.cs`.
+To add one to this project, put it in its own file under `Providers/` and add it to the list in `ModelProviders.cs`. Prices go into the table in `ModelPrice.cs`.
 
 ## Cost
 
@@ -137,11 +137,13 @@ You need the [.NET 8 SDK](https://dotnet.microsoft.com/download) or later and an
 ```bash
 git clone https://github.com/hungitytng99/pdf-translator.git
 cd pdf-translator
-dotnet pack src/PdfTranslator -c Release -o artifacts
+dotnet pack src/PdfTranslator.Cli -c Release -o artifacts
 dotnet tool install --global pdf-translator --add-source artifacts
 ```
 
-Or run it from the source without installing: `dotnet run --project src/PdfTranslator -- manual.pdf French`
+To install a [release](https://github.com/hungitytng99/pdf-translator/releases) instead, download `pdf-translator.<version>.nupkg` and give its folder as `--add-source`.
+
+Or run it from the source without installing: `dotnet run --project src/PdfTranslator.Cli -- manual.pdf French`
 
 Windows, macOS and Linux (glibc and musl) on x64 and arm64 are included. On Linux, also install ICU (`libicu`) and fonts for the target language, for example `fonts-liberation`, `fonts-dejavu-core` and `fonts-noto-cjk`.
 
@@ -175,6 +177,8 @@ This writes `manual.French.pdf`. Progress, cost and time are shown while it runs
 
 ### From code
 
+Reference the project `src/PdfTranslator`, or its package `PdfTranslator` from a [release](https://github.com/hungitytng99/pdf-translator/releases).
+
 ```csharp
 using PdfTranslator;
 
@@ -197,7 +201,7 @@ Use one `DocumentTranslator` per translation.
 
 The review list does not catch everything. A dropped or misplaced sentence can go unreported, so have someone read important documents.
 
-The cost is an estimate from the list prices in `Usage.cs`. Prices change: your provider has the exact amount.
+The cost is an estimate from the list prices in `ModelPrice.cs`. Prices change: your provider has the exact amount.
 
 ## Limits
 
@@ -213,20 +217,7 @@ The cost is an estimate from the list prices in `Usage.cs`. Prices change: your 
 dotnet test
 ```
 
-The tests draw their own documents and talk to a local stand-in for the APIs: no key, no cost, nothing leaves your computer.
-
-| File | Role |
-|---|---|
-| `DocumentTranslator.cs` | Runs the steps, sets the new text, writes the result |
-| `PageText.cs`, `HiddenText.cs` | Letters to lines, formulas, hidden text |
-| `ModelTranslator.cs`, `BatchJobs.cs` | Prompts, saved replies, batches, for any provider |
-| `Providers/` | One file for each provider, the interface and the list |
-| `PageParts.cs` | Dividing dense pages, repeated forms |
-| `ContentStripper.cs` | Removing the drawing commands of the old text |
-| `Raster.cs` | Everything that looks at pixels: borders, free space, erasing text in pictures |
-| `TextLayout.cs`, `FontSubset.cs` | Line breaking, fitting, fonts |
-
-When you report a problem, please do not attach confidential documents.
+[CONTRIBUTING.md](CONTRIBUTING.md) explains how the code is organized, where to make common changes and how to release. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Credits
 

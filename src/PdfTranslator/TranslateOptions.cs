@@ -1,0 +1,35 @@
+namespace PdfTranslator;
+
+public enum OcrMode { Auto, Always, Never }
+public sealed class TranslationException(string message, Exception? inner = null) : Exception(message, inner);
+public sealed record TranslationResult(string OutputPath, IReadOnlyList<string> Warnings, UsageReport Usage);
+
+public sealed class TranslateOptions
+{
+    /// "claude", "openai", "gemini", "compatible" or a name added with ModelProviders.Register. Default: the one the model belongs to, else Claude.
+    public string? Provider { get; set; }
+    /// Default: the provider's default model.
+    public string? Model { get; set; }
+    /// Address of the API, for "compatible" and for proxies.
+    public string? BaseUrl { get; set; }
+    /// Your own provider. Takes the place of Provider, Model, BaseUrl and ApiKey.
+    public IModelProvider? CustomProvider { get; set; }
+    /// Default: the environment variable of the provider, like ANTHROPIC_API_KEY. Load it from a secret store, never from source code.
+    public string? ApiKey { get; set; }
+    /// Claude only. Default: ANTHROPIC_WORKSPACE_ID (wrkspc_...).
+    public string? WorkspaceId { get; set; }
+    public string? SourceLanguage { get; set; }
+    public string? Glossary { get; set; }
+    /// Ask the model for the recurring terms of the whole document first, so that all pages use the same words.
+    public bool AutoTerms { get; set; } = true;
+    public OcrMode Ocr { get; set; } = OcrMode.Auto;
+    public HashSet<int>? Pages { get; set; }
+    /// Calls to the model at the same time.
+    public int Parallelism { get; set; } = 12;
+    /// Half the price. The result takes up to an hour, in rare cases a day. Only for providers that have it: Claude.
+    public bool Batch { get; set; }
+    public int BatchPollSeconds { get; set; } = 20;
+    /// Owner (permission) password of a protected PDF. Default: PDF_PASSWORD. The translated file is saved without protection.
+    public string? PdfPassword { get; set; }
+    public Action<string>? Log { get; set; }
+}

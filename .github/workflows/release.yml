@@ -1,0 +1,39 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Pack, and check that the tag is the version
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          dotnet pack -c Release -o artifacts
+          test -f "artifacts/pdf-translator.$version.nupkg" || { echo "::error::The tag is $version, Directory.Build.props says something else"; exit 1; }
+      - name: Try the packed tool
+        run: |
+          dotnet tool install pdf-translator --tool-path tool --add-source artifacts --version "${GITHUB_REF_NAME#v}"
+          tool/pdf-translator --help
+      - name: Make the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          awk -v v="## ${GITHUB_REF_NAME#v}" '$0 == v {on = 1; next} /^## / {on = 0} on' CHANGELOG.md > notes.md
+          gh release create "$GITHUB_REF_NAME" artifacts/*.nupkg --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md

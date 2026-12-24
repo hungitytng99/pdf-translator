@@ -11,6 +11,8 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{C5B35642
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PdfTranslator.Tests", "tests\PdfTranslator.Tests\PdfTranslator.Tests.csproj", "{A3989DAD-BDE5-4D7D-B4DB-158C579A7DA8}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PdfTranslator.Cli", "src\PdfTranslator.Cli\PdfTranslator.Cli.csproj", "{2AF88E31-CBCC-489E-A142-D9878E4AE196}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -28,9 +30,14 @@ Global
 		{A3989DAD-BDE5-4D7D-B4DB-158C579A7DA8}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{A3989DAD-BDE5-4D7D-B4DB-158C579A7DA8}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{A3989DAD-BDE5-4D7D-B4DB-158C579A7DA8}.Release|Any CPU.Build.0 = Release|Any CPU
+		{2AF88E31-CBCC-489E-A142-D9878E4AE196}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{2AF88E31-CBCC-489E-A142-D9878E4AE196}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{2AF88E31-CBCC-489E-A142-D9878E4AE196}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{2AF88E31-CBCC-489E-A142-D9878E4AE196}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(NestedProjects) = preSolution
 		{5826515A-40D3-4931-9890-E6343C4DDEF1} = {46F7E8CC-FFAE-4979-8C8D-BBC1AC97FD5F}
 		{A3989DAD-BDE5-4D7D-B4DB-158C579A7DA8} = {C5B35642-7BA7-4DD4-A167-13166702F28C}
+		{2AF88E31-CBCC-489E-A142-D9878E4AE196} = {46F7E8CC-FFAE-4979-8C8D-BBC1AC97FD5F}
 	EndGlobalSection
 EndGlobal
