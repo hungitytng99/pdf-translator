@@ -22,7 +22,10 @@ static class PageRenderer
         lock (PdfiumLock)
             return Conversion.ToImage(pdf, new Index(p.Number - 1), null, new RenderOptions
             {
-                Width = width, Height = (int)MathF.Round(width * p.Height / p.Width), WithAnnotations = true, WithFormFill = true,
+                Width = width,
+                Height = (int)MathF.Round(width * p.Height / p.Width),
+                WithAnnotations = true,
+                WithFormFill = true,
             });
     }
 

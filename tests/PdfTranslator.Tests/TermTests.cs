@@ -28,7 +28,9 @@ public sealed class TermTests : DocumentTest
         },
         "text" => FakeModels.Translate(FakeModels.Lines(r.Prompt), words: new Dictionary<string, string>
         {
-            ["Open the pressure valve number 1"] = "Ouvrez la soupape numéro 1", ["Open the pressure valve number 2"] = "Ouvrez la vanne numéro 2", ["None"] = "Aucun",
+            ["Open the pressure valve number 1"] = "Ouvrez la soupape numéro 1",
+            ["Open the pressure valve number 2"] = "Ouvrez la vanne numéro 2",
+            ["None"] = "Aucun",
         }),
         _ => null,
     };

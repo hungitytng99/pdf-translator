@@ -40,11 +40,17 @@ readonly record struct PageFrame(double X, double Y, double Width, double Height
     }
     public (double X, double Y) ToFile(double x, double y) => Rotate switch
     {
-        90 => (X + y, Y + x), 180 => (X + Width - x, Y + y), 270 => (X + Width - y, Y + Height - x), _ => (X + x, Y + Height - y),
+        90 => (X + y, Y + x),
+        180 => (X + Width - x, Y + y),
+        270 => (X + Width - y, Y + Height - x),
+        _ => (X + x, Y + Height - y),
     };
     public (double X, double Y) ToPage(double x, double y) => Rotate switch
     {
-        90 => (y - Y, x - X), 180 => (X + Width - x, y - Y), 270 => (Y + Height - y, X + Width - x), _ => (x - X, Y + Height - y),
+        90 => (y - Y, x - X),
+        180 => (X + Width - x, y - Y),
+        270 => (Y + Height - y, X + Width - x),
+        _ => (x - X, Y + Height - y),
     };
     public PdfSharp.Pdf.PdfRectangle ToFile(SKRect r)
     {

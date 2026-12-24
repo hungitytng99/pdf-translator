@@ -1,15 +1,54 @@
-# Working on pdf-translator
+# Contributing
+
+Bug reports, ideas and pull requests are welcome. For questions, open an issue or write to mhungict99@gmail.com. Report security problems [by email](SECURITY.md), not in an issue. Everyone here follows the [code of conduct](CODE_OF_CONDUCT.md).
+
+## Rules for pull requests
+
+1. **Talk first about large changes.** Open an issue before you add a provider, an option or a dependency, or change how pages are laid out. Small fixes need no issue.
+2. **One subject for each pull request**, on a branch of your fork, against `main`. No reformatting of code that you do not change otherwise.
+3. **Every change in behavior comes with a test** that fails without it. See [Tests](#tests).
+4. **The checks pass** on Linux, macOS and Windows: tests, formatting, no warnings, no vulnerable packages.
+5. **Users can read about it.** Update the README, and add a line under `Unreleased` in `CHANGELOG.md` when users notice the change.
+6. **No documents, results or API keys**, not even in the history of the branch. Do not attach confidential documents to an issue either.
+7. **New dependencies are MIT, BSD or Apache-2.0**, and there is a reason why the code cannot do without them.
+8. **Say what it costs.** When a change sends more, or something else, to the model, write in the pull request what that does to the price and to saved replies.
+
+Write the subject of a commit as an instruction, such as "Keep links on turned pages", and explain the reason below it when it is not obvious.
+
+Your contribution is licensed under [Apache-2.0](LICENSE), like the rest of the project. Only submit what you may license that way: do not copy code from projects under the GPL or AGPL, which includes several PDF tools.
 
 ## Build and test
 
 ```bash
 dotnet test
+dotnet format                    # before you commit
 dotnet run --project src/PdfTranslator.Cli -- manual.pdf French
 ```
 
+You need the .NET 8 SDK or a later one. On Linux, install the fonts `fonts-liberation` and `fonts-dejavu-core`.
+
+`.gitignore` leaves out PDFs, pictures and the files that the tool writes.
+
+## Code style
+
+`dotnet format` and `.editorconfig` settle the formatting. Beyond that:
+
+- Write for the reader: plain names, short comments that say why and not what.
+- Prefer a rule that holds for all documents to an exception for one. Numbers are relative to the size of the text, not fixed pixels.
+- When something cannot be done reliably, keep the original and add it to the review list. Never drop text silently.
+- Keep types `internal` unless users of the library need them.
+
+## Tests
+
 The tests draw their own documents and talk to a local stand-in for the APIs: no key, no cost, nothing leaves your computer.
 
-Never commit documents or results. `.gitignore` leaves out PDFs, pictures and the files the tool writes. Please do not attach confidential documents to an issue either.
+| File | For |
+|---|---|
+| `DocumentTest` | base class: translates a document and reads the result |
+| `Samples`, `RawPdf` | the documents. `RawPdf` writes a page command by command, for what drawing libraries do not produce |
+| `FakeModels` | the stand-in for the providers. Set `Reply` to answer something special |
+
+Translate a whole document and check the result as a reader would see it, rather than calling single methods. Add a new kind of document to `Samples` or draw it in the test: never add a file.
 
 ## Where things are
 

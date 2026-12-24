@@ -253,7 +253,11 @@ static class PageText
                 runs = merged;
                 lines.Add(new Line
                 {
-                    Runs = runs, Baseline = y, Angle = direction.Key, Box = box, Underlines = marked,
+                    Runs = runs,
+                    Baseline = y,
+                    Angle = direction.Key,
+                    Box = box,
+                    Underlines = marked,
                     TextStart = first > 0 && first < clean.Count ? clean[first].X : null,
                     Sequences = part.Select(g => g.Seq).Concat(part.Where(g => g.Math != null).SelectMany(g => g.Math!.Sequences)).ToHashSet(),
                 });

@@ -14,34 +14,41 @@ public sealed class PictureTests : DocumentTest
 
     static readonly Dictionary<string, (SKColor Text, Action<SKCanvas> Draw)> Backgrounds = new()
     {
-        ["white"] = (SKColors.Black, _ => { }),
+        ["white"] = (SKColors.Black, _ => { }
+        ),
         ["coloured cell"] = (SKColors.White, c => Fill(c, new(150, 180, 850, 360), new(20, 80, 180))),
-        ["two colours"] = (SKColors.Black, c => { Fill(c, new(0, 0, 420, 600), new(255, 230, 120)); Fill(c, new(420, 0, 1000, 600), new(150, 220, 160)); }),
+        ["two colours"] = (SKColors.Black, c => { Fill(c, new(0, 0, 420, 600), new(255, 230, 120)); Fill(c, new(420, 0, 1000, 600), new(150, 220, 160)); }
+        ),
         ["gradient"] = (SKColors.Black, c =>
         {
             using var paint = new SKPaint { Shader = SKShader.CreateLinearGradient(new(0, 0), new(0, 600), [new(255, 255, 255), new(150, 190, 240)], SKShaderTileMode.Clamp) };
             c.DrawRect(0, 0, 1000, 600, paint);
-        }),
+        }
+        ),
         ["gradient across"] = (SKColors.White, c =>
         {
             using var paint = new SKPaint { Shader = SKShader.CreateLinearGradient(new(0, 0), new(1000, 0), [new(20, 40, 120), new(60, 160, 150)], SKShaderTileMode.Clamp) };
             c.DrawRect(0, 0, 1000, 600, paint);
-        }),
+        }
+        ),
         ["small on a gradient"] = (SKColors.Black, c =>
         {
             using var paint = new SKPaint { Shader = SKShader.CreateLinearGradient(new(150, 0), new(450, 0), [new(255, 255, 255), new(240, 120, 90)], SKShaderTileMode.Clamp) };
             c.DrawRect(0, 0, 1000, 600, paint);
-        }),
+        }
+        ),
         ["glossy button"] = (SKColors.Black, c =>
         {
             using var paint = new SKPaint { Shader = SKShader.CreateLinearGradient(new(0, 200), new(0, 340), [new(255, 235, 200), new(250, 160, 60), new(255, 235, 200)], SKShaderTileMode.Clamp) };
             c.DrawRect(0, 0, 1000, 600, paint);
-        }),
+        }
+        ),
         ["tight border"] = (SKColors.Black, c =>
         {
             using var paint = new SKPaint { Color = SKColors.Black, IsStroke = true, StrokeWidth = 4 };
             c.DrawRect(new(185, 228, 660, 316), paint);
-        }),
+        }
+        ),
     };
 
     [Theory]

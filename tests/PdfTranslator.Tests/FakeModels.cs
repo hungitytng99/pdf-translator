@@ -109,9 +109,14 @@ sealed partial class FakeModels : IDisposable
 
     object Message(JsonElement body, string text) => new
     {
-        id = "msg_1", type = "message", role = "assistant", model = body.GetProperty("model").GetString(),
+        id = "msg_1",
+        type = "message",
+        role = "assistant",
+        model = body.GetProperty("model").GetString(),
         content = new[] { new { type = "text", text, citations = (object?)null } },
-        stop_reason = StopReason, stop_sequence = (string?)null, usage = new { input_tokens = 1000, output_tokens = 100 },
+        stop_reason = StopReason,
+        stop_sequence = (string?)null,
+        usage = new { input_tokens = 1000, output_tokens = 100 },
     };
 
     void Handle(HttpListenerContext context)
@@ -151,10 +156,16 @@ sealed partial class FakeModels : IDisposable
 
     object Batch(string id, bool working = false) => new
     {
-        id, type = "message_batch", processing_status = working ? "in_progress" : "ended",
+        id,
+        type = "message_batch",
+        processing_status = working ? "in_progress" : "ended",
         request_counts = new { processing = 0, succeeded = _batches[id].GetArrayLength(), errored = 0, canceled = 0, expired = 0 },
-        created_at = "2026-01-01T00:00:00Z", expires_at = "2026-01-02T00:00:00Z", ended_at = working ? null : "2026-01-01T01:00:00Z",
-        archived_at = (string?)null, cancel_initiated_at = (string?)null, results_url = working ? null : $"{Url}/v1/messages/batches/{id}/results",
+        created_at = "2026-01-01T00:00:00Z",
+        expires_at = "2026-01-02T00:00:00Z",
+        ended_at = working ? null : "2026-01-01T01:00:00Z",
+        archived_at = (string?)null,
+        cancel_initiated_at = (string?)null,
+        results_url = working ? null : $"{Url}/v1/messages/batches/{id}/results",
     };
 
     void Stream(HttpListenerContext context, JsonElement body)
@@ -179,8 +190,22 @@ sealed partial class FakeModels : IDisposable
         string? model = body.GetProperty("model").GetString();
         object Response(string status, object[] output, object? usage) => new
         {
-            id = "resp_1", @object = "response", created_at = 1, status, model, output, usage, error = (object?)null, instructions = (string?)null, metadata = new { },
-            incomplete_details = status == "incomplete" ? new { reason = "content_filter" } : null, parallel_tool_calls = true, tools = Array.Empty<object>(), tool_choice = "auto", temperature = 1, top_p = 1,
+            id = "resp_1",
+            @object = "response",
+            created_at = 1,
+            status,
+            model,
+            output,
+            usage,
+            error = (object?)null,
+            instructions = (string?)null,
+            metadata = new { },
+            incomplete_details = status == "incomplete" ? new { reason = "content_filter" } : null,
+            parallel_tool_calls = true,
+            tools = Array.Empty<object>(),
+            tool_choice = "auto",
+            temperature = 1,
+            top_p = 1,
         };
         object Item(string status, object[] content) => new { id = "msg_1", type = "message", role = "assistant", status, content };
         object[] full = [new { type = "output_text", text, annotations = Array.Empty<object>() }];

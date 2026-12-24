@@ -1,0 +1,39 @@
+name: Something does not work
+description: An error, or a page that looks wrong
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Issues are public.** Do not attach confidential documents, and remove API keys and private text from the output. A small document that you made to show the problem is best.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened, and what did you expect?
+      description: For a page that looks wrong, add a picture of the original and one of the result.
+    validations:
+      required: true
+  - type: input
+    id: command
+    attributes:
+      label: Command
+      placeholder: pdf-translator manual.pdf French --pages 3
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output of the tool
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Version and operating system
+      placeholder: 0.2.0, Windows 11
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Provider and model
+      placeholder: claude, claude-opus-5-6

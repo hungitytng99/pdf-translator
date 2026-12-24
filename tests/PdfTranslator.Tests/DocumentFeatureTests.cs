@@ -53,8 +53,10 @@ public sealed class DocumentFeatureTests : DocumentTest
         {
             var (px, py, matrix) = rotate switch
             {
-                90 => (left + y, bottom + x, "0 1 -1 0"), 180 => (left + width - x, bottom + y, "-1 0 0 -1"),
-                270 => (left + width - y, bottom + height - x, "0 -1 1 0"), _ => (left + x, bottom + height - y, "1 0 0 1"),
+                90 => (left + y, bottom + x, "0 1 -1 0"),
+                180 => (left + width - x, bottom + y, "-1 0 0 -1"),
+                270 => (left + width - y, bottom + height - x, "0 -1 1 0"),
+                _ => (left + x, bottom + height - y, "1 0 0 1"),
             };
             return $"BT /F1 14 Tf {matrix} {px} {py} Tm ({text}) Tj ET\n";
         }
@@ -117,7 +119,9 @@ public sealed class DocumentFeatureTests : DocumentTest
         // From a place on the screen, counted from the top left, to the file.
         (double X, double Y) At(double x, double y) => rotate switch
         {
-            90 => (left + y, bottom + x), 180 => (left + width - x, bottom + y), _ => (left + width - y, bottom + height - x),
+            90 => (left + y, bottom + x),
+            180 => (left + width - x, bottom + y),
+            _ => (left + width - y, bottom + height - x),
         };
         string matrix = rotate switch { 90 => "0 1 -1 0", 180 => "-1 0 0 -1", _ => "0 -1 1 0" };
         var pdf = new RawPdf();

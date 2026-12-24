@@ -20,8 +20,13 @@ static class PageReader
             var frame = PageFrame.Of(file.Pages[p.Number - 1]);
             return new PageWork
             {
-                Frame = frame, Links = ReadLinks(file.Pages[p.Number - 1], frame), Unreadable = unreadable,
-                Number = p.Number, Width = (float)p.Width, Height = (float)p.Height, Letters = letters,
+                Frame = frame,
+                Links = ReadLinks(file.Pages[p.Number - 1], frame),
+                Unreadable = unreadable,
+                Number = p.Number,
+                Width = (float)p.Width,
+                Height = (float)p.Height,
+                Letters = letters,
                 ReadImages = options.Ocr == OcrMode.Always || options.Ocr == OcrMode.Auto && (pictures || unreadable.Count > 0 || letters.Count(PageText.IsVisible) < 10),
             };
         }).ToList();

@@ -102,8 +102,11 @@ sealed class PageTranslator(byte[] source, byte[] blank, DocumentFacts facts, Mo
 
         // "informa-tion", copied from a narrow cell: whole again if the page also has the word in one piece.
         var words = blocks.SelectMany(b => Regex.Matches(b.Text, @"\p{L}+").Select(m => m.Value.ToLowerInvariant())).ToHashSet();
-        return blocks.Select(b => b with { Text = Regex.Replace(b.Text, @"(?<![\p{L}-])(\p{L}{2,})-(\p{Ll}{2,})(?![\p{L}-])",
-            m => words.Contains((m.Groups[1].Value + m.Groups[2].Value).ToLowerInvariant()) ? m.Groups[1].Value + m.Groups[2].Value : m.Value) }).ToList();
+        return blocks.Select(b => b with
+        {
+            Text = Regex.Replace(b.Text, @"(?<![\p{L}-])(\p{L}{2,})-(\p{Ll}{2,})(?![\p{L}-])",
+            m => words.Contains((m.Groups[1].Value + m.Groups[2].Value).ToLowerInvariant()) ? m.Groups[1].Value + m.Groups[2].Value : m.Value)
+        }).ToList();
     }
 
     async Task<ImageReply> ReadPicturesAsync(PageWork p, CancellationToken ct)

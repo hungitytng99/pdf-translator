@@ -9,8 +9,11 @@ public sealed class ProviderTests : DocumentTest
 {
     TranslateOptions Options(string? provider, string? model = null) => new()
     {
-        Provider = provider, Model = model ?? (provider == "compatible" ? "local-model" : null), ApiKey = "fake-key",
-        BaseUrl = provider is "openai" or "compatible" ? _models.Url + "/v1" : _models.Url, BatchPollSeconds = 1,
+        Provider = provider,
+        Model = model ?? (provider == "compatible" ? "local-model" : null),
+        ApiKey = "fake-key",
+        BaseUrl = provider is "openai" or "compatible" ? _models.Url + "/v1" : _models.Url,
+        BatchPollSeconds = 1,
     };
 
     [Theory]

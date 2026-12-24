@@ -10,7 +10,7 @@ pdf-translator manual.pdf French
 
 > **Your document is sent to the provider you choose.** The text and an image of each page go to its API, under your own API key and at your own cost. Do not use a cloud provider for documents that you may not share with a third party.
 
-**Contents:** [The problem](#the-problem) · [Why it is hard](#why-it-is-hard) · [The approach](#the-approach) · [Providers](#providers) · [Cost](#cost) · [Install](#install) · [Usage](#usage) · [Output](#output) · [Limits](#limits) · [Development](#development)
+**Contents:** [The problem](#the-problem) · [Why it is hard](#why-it-is-hard) · [The approach](#the-approach) · [Providers](#providers) · [Cost](#cost) · [Install](#install) · [Usage](#usage) · [Output](#output) · [Limits](#limits) · [Contributing](#contributing) · [Contact](#contact)
 
 ## The problem
 
@@ -211,13 +211,14 @@ The cost is an estimate from the list prices in `ModelPrice.cs`. Prices change: 
 - WordArt becomes plain text in the same color. Tilted text inside pictures is not supported.
 - Old text in pictures is covered, not removed from the file. Do not use this tool to hide confidential information.
 
-## Development
+## Contributing
 
-```bash
-dotnet test
-```
+Bug reports, ideas and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) has the rules, explains how the code is organized and where to make common changes. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
-[CONTRIBUTING.md](CONTRIBUTING.md) explains how the code is organized, where to make common changes and how to release. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+## Contact
+
+- **Bugs and ideas:** [open an issue](https://github.com/hungitytng99/pdf-translator/issues). Issues are public, so do not attach confidential documents.
+- **Anything else, and security problems:** Henry Tran, [mhungict99@gmail.com](mailto:mhungict99@gmail.com). See [SECURITY.md](SECURITY.md) for what a security report needs.
 
 ## Credits
 

@@ -43,7 +43,8 @@ sealed class DocumentFacts
         }
         return new DocumentFacts
         {
-            Before = before, After = after,
+            Before = before,
+            After = after,
             Texts = lines.Select(l => l.Text).ToList(),
             Furniture = lines.GroupBy(l => (l.Text, Place(l.Box))).Where(g => g.Count() >= 3).Select(g => g.First()).ToList(),
             Logos = pictures.GroupBy(Place).Where(g => g.Count() >= 3).Select(g => g.First()).ToList(),
