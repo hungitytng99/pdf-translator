@@ -40,6 +40,43 @@ sealed partial class Raster(SKBitmap bitmap, float scale)
         return (mode, counts.Values.Where(v => Distance(v.C, mode) < 24).Sum(v => v.N) / (float)total);
     }
 
+    /// A colour that changes evenly over an area, measured at some of its pixels. Null when they do not fit.
+    Func<int, int, SKColor>? Gradient(SKRectI area, List<int> pixels)
+    {
+        if (pixels.Count < 50) return null;
+        SKColor At(int i) => Pixel(area.Left + i % area.Width, area.Top + i / area.Width);
+        var kept = pixels;
+        Func<int, int, SKColor> shade = (_, _) => default;
+        bool Fits(int i) => Distance(At(i), shade(i % area.Width, i / area.Width)) < 14;
+        for (int round = 0; round < 3; round++) // the second and third time without table lines and other text
+        {
+            double n = kept.Count, mx = kept.Average(i => i % area.Width), my = kept.Average(i => i / area.Width), xx = 0, xy = 0, yy = 0;
+            foreach (int i in kept)
+            {
+                double x = i % area.Width - mx, y = i / area.Width - my;
+                xx += x * x; xy += x * y; yy += y * y;
+            }
+            double all = xx * yy - xy * xy;
+            if (all < 1e-6 * xx * yy || all == 0) return null;
+            Func<double, double, byte> Plane(Func<SKColor, byte> channel)
+            {
+                double mean = kept.Average(i => channel(At(i))), cx = 0, cy = 0;
+                foreach (int i in kept)
+                {
+                    double c = channel(At(i)) - mean;
+                    cx += c * (i % area.Width - mx); cy += c * (i / area.Width - my);
+                }
+                double a = (cx * yy - cy * xy) / all, b = (cy * xx - cx * xy) / all;
+                return (x, y) => (byte)Math.Clamp(mean + a * (x - mx) + b * (y - my), 0, 255);
+            }
+            var (red, green, blue) = (Plane(c => c.Red), Plane(c => c.Green), Plane(c => c.Blue));
+            shade = (x, y) => new(red(x, y), green(x, y), blue(x, y));
+            kept = pixels.Where(Fits).ToList();
+            if (kept.Count < 0.5f * pixels.Count) return null;
+        }
+        return kept.Count > 0.8f * pixels.Count ? shade : null;
+    }
+
     static SKColor Average(IEnumerable<SKColor> colors)
     {
         var list = colors.ToList();

@@ -1,53 +1,11 @@
-using PDFtoImage;
 using SkiaSharp;
 using UglyToad.PdfPig.Content;
 using Xunit;
-using Xunit.Abstractions;
 
 namespace PdfTranslator.Tests;
 
-public sealed class TranslationTests : IDisposable
+public sealed class TranslationTests : DocumentTest
 {
-    readonly FakeModels _models = new();
-    readonly string _folder = Directory.CreateTempSubdirectory("pdf-translator-").FullName;
-    readonly ITestOutputHelper _log;
-
-    public TranslationTests(ITestOutputHelper log) => _log = log;
-
-    public void Dispose() { _models.Dispose(); Directory.Delete(_folder, true); }
-
-    string Out => Path.Combine(_folder, "out.pdf");
-
-    TranslateOptions Options(Action<TranslateOptions>? change = null)
-    {
-        var options = new TranslateOptions { ApiKey = "fake-key", BaseUrl = _models.Url, BatchPollSeconds = 1, Log = _log.WriteLine };
-        change?.Invoke(options);
-        return options;
-    }
-
-    Task<TranslationResult> Translate(string input, Action<TranslateOptions>? change = null) =>
-        new DocumentTranslator(Options(change)).TranslateAsync(input, "French", Out);
-
-    static List<string> Pages(string path)
-    {
-        using var pdf = UglyToad.PdfPig.PdfDocument.Open(path);
-        return pdf.GetPages().Select(p => string.Join(' ', p.GetWords().Select(w => w.Text))).ToList();
-    }
-
-    static Word Find(string path, string word)
-    {
-        using var pdf = UglyToad.PdfPig.PdfDocument.Open(path);
-        return pdf.GetPage(1).GetWords().First(w => w.Text == word);
-    }
-
-    static SKBitmap Render(string path)
-    {
-        using var file = File.OpenRead(path);
-#pragma warning disable CA1416 // the tests run on desktop systems only
-        return Conversion.ToImage(file, page: 0, options: new RenderOptions(Dpi: 72));
-#pragma warning restore CA1416
-    }
-
     [Fact]
     public async Task Replaces_the_text_on_every_page()
     {
@@ -68,8 +26,7 @@ public sealed class TranslationTests : IDisposable
         foreach (var (before, after) in new[] { ("Safety", "Consignes"), ("Close", "Fermez"), ("Quantity", "Quantité"), ("Pump", "Pompe") })
         {
             Word a = Find(input, before), b = Find(Out, after);
-            Assert.InRange(b.BoundingBox.Left - a.BoundingBox.Left, -3, 3);
-            Assert.InRange(b.Letters[0].StartBaseLine.Y - a.Letters[0].StartBaseLine.Y, -3, 3);
+            AssertSamePlace(a, b);
             Assert.InRange(b.Letters[0].PointSize / a.Letters[0].PointSize, 0.9, 1.1);
         }
     }
@@ -105,7 +62,6 @@ public sealed class TranslationTests : IDisposable
         using var pdf = PdfSharp.Pdf.IO.PdfReader.Open(Out, PdfSharp.Pdf.IO.PdfDocumentOpenMode.Import);
         var fonts = pdf.Internals.GetAllObjects().OfType<PdfSharp.Pdf.PdfDictionary>().Where(d => d.Elements.ContainsKey("/FontFile2"))
             .Select(d => ((PdfSharp.Pdf.PdfDictionary)((PdfSharp.Pdf.Advanced.PdfReference)d.Elements["/FontFile2"]!).Value).Stream.Length).ToList();
-        _log.WriteLine($"Fonts: {string.Join(", ", fonts)} bytes, file: {new FileInfo(Out).Length}");
         Assert.NotEmpty(fonts);
         Assert.True(fonts.Min() < 30_000);
     }
@@ -157,35 +113,6 @@ public sealed class TranslationTests : IDisposable
     }
 
     [Fact]
-    public async Task Batch_gives_the_same_text_at_half_the_price()
-    {
-        var result = await Translate(Samples.Pdf(_folder), o => o.Batch = true);
-        Assert.Contains("Consignes de sécurité", Pages(Out)[0]);
-        var batched = _models.Requests.Where(r => r.Batched).ToList();
-        Assert.NotEmpty(batched);
-        Assert.All(batched, r => Assert.False(r.Body.TryGetProperty("fallbacks", out _))); // the API declines a batch that has them
-        Assert.All(result.Usage.Calls.Where(c => c.Batch), c => Assert.Equal((c with { Batch = false }).CostUsd / 2, c.CostUsd));
-        Assert.Contains(result.Usage.Calls, c => c.Batch);
-    }
-
-    [Fact]
-    public async Task Translates_text_inside_a_picture()
-    {
-        string input = Samples.Picture(_folder, out var ink);
-        _models.Reply = r =>
-        {
-            if (r.Kind != "image") return null;
-            // The page may be drawn at another size than the file: the prompt gives the size.
-            var size = System.Text.RegularExpressions.Regex.Match(r.Prompt, @"This (\d+)x(\d+) px");
-            float k = int.Parse(size.Groups[1].Value) / 1000f;
-            int[] box = [(int)(ink.Left * k), (int)(ink.Top * k), (int)(ink.Right * k), (int)(ink.Bottom * k)];
-            return new { items = new[] { new { b = new[] { box }, s = "WARNING", t = "ATTENTION", a = "l", w = true } } };
-        };
-        await Translate(input);
-        Assert.Contains("ATTENTION", Pages(Out)[0]);
-    }
-
-    [Fact]
     public async Task Reports_a_refusal_and_still_counts_its_cost()
     {
         _models.StopReason = "refusal";
@@ -194,6 +121,19 @@ public sealed class TranslationTests : IDisposable
         Assert.Contains("refusal", error.Message);
         Assert.True(translator.Usage.CostUsd > 0);
         Assert.False(File.Exists(Out));
+    }
+
+    /// When another model steps in, both are paid for.
+    [Fact]
+    public async Task Counts_every_model_that_worked_on_a_reply()
+    {
+        object Attempt(string type, string model, int output) => new { type, model, input_tokens = 1000, output_tokens = output, cache_creation_input_tokens = 20, cache_read_input_tokens = 300 };
+        _models.Usage = new { output_tokens = 70, iterations = new[] { Attempt("message", "claude-opus-5-6", 5), Attempt("fallback_message", "claude-opus-4-8", 70) } };
+        var usage = (await Translate(Samples.Pdf(_folder), o => o.Pages = [1])).Usage;
+        Assert.Equal([("claude-opus-5-6", 5L), ("claude-opus-4-8", 70L)], usage.Calls.Select(c => (c.Model, c.Output)));
+        Assert.All(usage.Calls, c => Assert.Equal((1000, 20, 300), (c.Input, c.CacheWrite, c.CacheRead)));
+        Assert.Contains("claude-opus-4-8: ", usage.ToString());
+        Assert.Equal(3, File.ReadAllLines(Out + ".usage.csv").Length);
     }
 
     [Theory]

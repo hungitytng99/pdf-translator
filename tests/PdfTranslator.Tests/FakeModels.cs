@@ -21,6 +21,19 @@ sealed partial class FakeModels : IDisposable
     /// Set by a test to answer differently. Null means the default reply.
     public Func<Request, object?> Reply { get; set; } = _ => null;
     public string StopReason { get; set; } = "end_turn";
+    /// What it can translate. All other lines are kept.
+    public IReadOnlyDictionary<string, string> Dictionary { get; set; } = Samples.French;
+
+    /// The tokens of a streamed reply of Claude.
+    public object Usage { get; set; } = new { output_tokens = 100 };
+
+    /// How many times a batch is asked for before it is done.
+    public int BatchDelay { get; set; }
+    /// Requests of a batch that fail, by their id.
+    public Func<string, bool> BatchFails { get; set; } = _ => false;
+    public int BatchesSent { get; private set; }
+    public ConcurrentQueue<string> BatchesDeleted { get; } = new();
+    public void ForgetBatches() => _batches.Clear();
 
     public FakeModels()
     {
@@ -49,13 +62,14 @@ sealed partial class FakeModels : IDisposable
     public static List<Line> Lines(string prompt) =>
         Row().Matches(prompt).Select(m => new Line(int.Parse(m.Groups[1].Value), Tag().Replace(m.Groups[2].Value, "").Trim())).ToList();
 
-    public static object Translate(IEnumerable<Line> lines, Func<string, string>? change = null)
+    public static object Translate(IEnumerable<Line> lines, Func<string, string>? change = null, IReadOnlyDictionary<string, string>? words = null)
     {
-        var known = lines.ToLookup(l => Samples.French.ContainsKey(l.Text));
+        words ??= Samples.French;
+        var known = lines.ToLookup(l => words.ContainsKey(l.Text));
         return new
         {
             keep = known[false].Select(l => l.Id),
-            blocks = known[true].Select(l => new { l = new[] { l.Id }, a = "l", t = (change ?? (t => t))(Samples.French[l.Text]) }),
+            blocks = known[true].Select(l => new { l = new[] { l.Id }, a = "l", t = (change ?? (t => t))(words[l.Text]) }),
         };
     }
 
@@ -88,7 +102,7 @@ sealed partial class FakeModels : IDisposable
         {
             "titles" => new { titles = Array.Empty<object>() },
             "terms" => new { terms = Array.Empty<object>(), labels = Array.Empty<object>() },
-            "text" => Translate(Lines(prompt)),
+            "text" => Translate(Lines(prompt), words: Dictionary),
             _ => new { items = Array.Empty<object>() },
         });
     }
@@ -113,7 +127,7 @@ sealed partial class FakeModels : IDisposable
                 if (path.EndsWith("/chat/completions")) { Chat(context, body, Answer(body, false, path, key)); return; }
                 if (path.EndsWith(":streamGenerateContent")) { Gemini(context, Answer(body, false, path, key)); return; }
                 if (!path.EndsWith("/batches")) { Stream(context, body); return; }
-                string id = $"msgbatch_{_batches.Count + 1}";
+                string id = $"msgbatch_{++BatchesSent}";
                 _batches[id] = body.GetProperty("requests");
                 Json(context, Batch(id));
                 return;
@@ -121,24 +135,26 @@ sealed partial class FakeModels : IDisposable
             string batch = path.Split('/')[4];
             if (!_batches.TryGetValue(batch, out var requests))
                 Json(context, new { type = "error", error = new { type = "not_found_error", message = "none" } }, 404);
-            else if (method == "DELETE") Json(context, new { id = batch, type = "message_batch_deleted" });
-            else if (!path.EndsWith("/results")) Json(context, Batch(batch));
+            else if (method == "DELETE") { BatchesDeleted.Enqueue(batch); Json(context, new { id = batch, type = "message_batch_deleted" }); }
+            else if (!path.EndsWith("/results")) Json(context, Batch(batch, BatchDelay-- > 0));
             else
                 Send(context, "application/x-jsonl", string.Concat(requests.EnumerateArray().Select(r => JsonSerializer.Serialize(new
                 {
                     custom_id = r.GetProperty("custom_id").GetString(),
-                    result = new { type = "succeeded", message = Message(r.GetProperty("params"), Answer(r.GetProperty("params"), true)) },
+                    result = BatchFails(r.GetProperty("custom_id").GetString()!)
+                        ? (object)new { type = "errored", error = new { type = "error", error = new { type = "api_error", message = "failed" } } }
+                        : new { type = "succeeded", message = Message(r.GetProperty("params"), Answer(r.GetProperty("params"), true)) },
                 }) + "\n")));
         }
         catch (Exception e) { try { Json(context, new { type = "error", error = new { type = "invalid_request_error", message = e.ToString() } }, 400); } catch { } }
     }
 
-    object Batch(string id) => new
+    object Batch(string id, bool working = false) => new
     {
-        id, type = "message_batch", processing_status = "ended",
+        id, type = "message_batch", processing_status = working ? "in_progress" : "ended",
         request_counts = new { processing = 0, succeeded = _batches[id].GetArrayLength(), errored = 0, canceled = 0, expired = 0 },
-        created_at = "2026-01-01T00:00:00Z", expires_at = "2026-01-02T00:00:00Z", ended_at = "2026-01-01T01:00:00Z",
-        archived_at = (string?)null, cancel_initiated_at = (string?)null, results_url = $"{Url}/v1/messages/batches/{id}/results",
+        created_at = "2026-01-01T00:00:00Z", expires_at = "2026-01-02T00:00:00Z", ended_at = working ? null : "2026-01-01T01:00:00Z",
+        archived_at = (string?)null, cancel_initiated_at = (string?)null, results_url = working ? null : $"{Url}/v1/messages/batches/{id}/results",
     };
 
     void Stream(HttpListenerContext context, JsonElement body)
@@ -150,7 +166,7 @@ sealed partial class FakeModels : IDisposable
         Event("content_block_start", new { type = "content_block_start", index = 0, content_block = new { type = "text", text = "" } });
         Event("content_block_delta", new { type = "content_block_delta", index = 0, delta = new { type = "text_delta", text } });
         Event("content_block_stop", new { type = "content_block_stop", index = 0 });
-        Event("message_delta", new { type = "message_delta", delta = new { stop_reason = StopReason, stop_sequence = (string?)null }, usage = new { output_tokens = 100 } });
+        Event("message_delta", new { type = "message_delta", delta = new { stop_reason = StopReason, stop_sequence = (string?)null }, usage = Usage });
         Event("message_stop", new { type = "message_stop" });
         Send(context, "text/event-stream", sse.ToString());
     }

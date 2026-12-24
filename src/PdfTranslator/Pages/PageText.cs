@@ -328,6 +328,9 @@ static class PageText
     public static bool IsRtl(char c) => c is >= '\u0590' and <= '\u08FF' or >= '\uFB1D' and <= '\uFDFF' or >= '\uFE70' and <= '\uFEFC';
     public static bool IsRtl(string s) => s.Count(IsRtl) is var n && n > 0 && n >= s.Count(char.IsLetter) - n;
 
+    /// Brackets point the other way in right-to-left text.
+    public static char Mirror(char c) => "()[]{}<>«»".IndexOf(c) is var i and >= 0 ? "()[]{}<>«»"[i ^ 1] : c;
+
     /// From left-to-right order on the page to reading order.
     static List<Glyph> Logical(List<Glyph> visual)
     {
@@ -347,7 +350,12 @@ static class PageText
             if (parts.Count == 0 || parts[^1].Rtl != side) parts.Add((side, []));
             parts[^1].Glyphs.Add(visual[i]);
         }
-        foreach (var p in parts.Where(p => p.Rtl)) p.Glyphs.Reverse();
+        foreach (var (_, glyphs) in parts.Where(p => p.Rtl))
+        {
+            glyphs.Reverse();
+            // The file has the bracket as it looks. In reading order an opening one comes first, whichever way it points.
+            for (int i = 0; i < glyphs.Count; i++) glyphs[i] = glyphs[i] with { Text = string.Concat(glyphs[i].Text.Select(Mirror)) };
+        }
         if (rtl) parts.Reverse();
         // "25.4 ± 0.05 mm" is shown as "mm 0.05 ± 25.4" there: numbers with units follow the direction of the line.
         if (rtl)

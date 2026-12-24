@@ -201,13 +201,12 @@ static class TextLayout
         foreach (var (side, items) in parts)
             foreach (var item in items)
             {
-                string text = side && !item.Text.Any(PageText.IsRtl) ? string.Concat(item.Text.Reverse().Select(Mirror)) : item.Text;
+                string text = side && !item.Text.Any(PageText.IsRtl) ? string.Concat(item.Text.Reverse().Select(PageText.Mirror)) : item.Text;
                 float w = item.Math != null ? item.Width : Measure(text, item.Style, item.Face, factor);
                 result.Add(item with { Text = text, X = x, Width = w });
                 x += w;
             }
         return result;
-        static char Mirror(char c) => "()[]{}<>«»".IndexOf(c) is var i and >= 0 ? "()[]{}<>«»"[i ^ 1] : c;
     }
 
     /// Tries the original width first, then the free space around it, then smaller type.

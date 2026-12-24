@@ -23,14 +23,33 @@ sealed partial class Raster
         var (bg, share) = Background(Clip(core));
         bool plain = share > 0.45f;
 
+        // No colour prevails: on a gradient or a photo the most common one can be that of the letters. What lies around the text tells.
+        Func<int, SKColor> behindAt = _ => bg;
+        bool gradient = false, letters = false;
+        var strokes = bg;
+        if (!plain)
+        {
+            var around = Enumerable.Range(0, aw * ah).Where(i => !cores.Any(c => c.Contains(area.Left + i % aw, area.Top + i / aw))).ToList();
+            if (Gradient(area, around) is { } shade)
+            {
+                (gradient, plain, behindAt) = (true, true, i => shade(i % aw, i / aw));
+                bg = shade(aw / 2, ah / 2);
+            }
+            else if (around.Count > 0 && around.Count(i => Distance(Pixel(area.Left + i % aw, area.Top + i / aw), strokes) < 40) < 0.05f * around.Count)
+                (letters, bg) = (true, Average(around.Select(i => Pixel(area.Left + i % aw, area.Top + i / aw))));
+        }
+
         var ink = new bool[aw * ah];
         for (int y = 0; y < ah; y++)
             for (int x = 0; x < aw; x++)
-                ink[y * aw + x] = Distance(Pixel(area.Left + x, area.Top + y), bg) > 40;
+            {
+                var c = Pixel(area.Left + x, area.Top + y);
+                ink[y * aw + x] = letters ? Distance(c, strokes) < 60 : Distance(c, behindAt(y * aw + x)) > 40;
+            }
 
         // Text over a watermark or across two fills: the page behind it is every flat area, whatever its colour.
         // What is neither flat nor the soft edge between two flat areas is ink.
-        var (levels, ground) = FlatAreas(area, Math.Max(2, h / 7));
+        var (levels, ground) = gradient || letters ? ([], Enumerable.Repeat(-1, aw * ah).ToArray()) : FlatAreas(area, Math.Max(2, h / 7));
         SKColor At(int i) => Pixel(area.Left + i % aw, area.Top + i / aw);
         var inCore = Enumerable.Range(0, aw * ah).Where(i => core.Contains(area.Left + i % aw, area.Top + i / aw)).ToList();
         // A label on a photo: only the colours behind the text itself count, not those of the photo around it.

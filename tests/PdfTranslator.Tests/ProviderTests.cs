@@ -5,26 +5,13 @@ using Xunit;
 namespace PdfTranslator.Tests;
 
 /// The same document through every provider. Each library talks to the local stand-in in the format of its own API.
-public sealed class ProviderTests : IDisposable
+public sealed class ProviderTests : DocumentTest
 {
-    readonly FakeModels _models = new();
-    readonly string _folder = Directory.CreateTempSubdirectory("pdf-translator-").FullName;
-
-    public void Dispose() { _models.Dispose(); Directory.Delete(_folder, true); }
-
-    string Out => Path.Combine(_folder, "out.pdf");
-
     TranslateOptions Options(string? provider, string? model = null) => new()
     {
         Provider = provider, Model = model ?? (provider == "compatible" ? "local-model" : null), ApiKey = "fake-key",
         BaseUrl = provider is "openai" or "compatible" ? _models.Url + "/v1" : _models.Url, BatchPollSeconds = 1,
     };
-
-    static UglyToad.PdfPig.Content.Word[] Words(string path)
-    {
-        using var pdf = UglyToad.PdfPig.PdfDocument.Open(path);
-        return pdf.GetPage(1).GetWords().ToArray();
-    }
 
     [Theory]
     [InlineData("claude", "/v1/messages", null)]

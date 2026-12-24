@@ -53,38 +53,68 @@ static class Samples
     }
 
     /// A picture with one line of text, like a scan.
-    public static string Picture(string folder, out SKRectI ink)
+    public static string Picture(string folder, out SKRectI ink) => Picture(folder, null, SKColors.Black, out ink);
+
+    /// <param name="background">what is behind the text. Null for white</param>
+    public static string Picture(string folder, Action<SKCanvas>? background, SKColor color, out SKRectI ink, float size = 80)
     {
+        using var words = new SKBitmap(1000, 600);
+        using (var c = new SKCanvas(words))
+        {
+            c.Clear(SKColors.White);
+            Text(c, "WARNING", 200, 300, size, bold: size > 40);
+        }
+        ink = Ink(words);
         using var bitmap = new SKBitmap(1000, 600);
         using (var c = new SKCanvas(bitmap))
         {
             c.Clear(SKColors.White);
-            Text(c, "WARNING", 200, 300, 80, bold: true);
+            background?.Invoke(c);
+            Text(c, "WARNING", 200, 300, size, bold: size > 40, color);
         }
-        ink = Ink(bitmap);
         string path = Path.Combine(folder, "scan.png");
         using var file = File.Create(path);
         bitmap.Encode(file, SKEncodedImageFormat.Png, 100);
         return path;
     }
 
-    static SKRectI Ink(SKBitmap b)
+    /// A tall scan with a thousand small letters, and a red word near the top and near the bottom.
+    public static string Scan(string folder)
+    {
+        using var bitmap = new SKBitmap(1200, 1700);
+        using (var c = new SKCanvas(bitmap))
+        {
+            c.Clear(SKColors.White);
+            Text(c, "WARNING", 100, 120, 40, bold: true, SKColors.Red);
+            for (int row = 0; row < 32; row++) Text(c, "small print of a long page with many words in it", 100, 200 + 43 * row, 24);
+            Text(c, "WARNING", 100, 1630, 40, bold: true, SKColors.Red);
+        }
+        string path = Path.Combine(folder, "scan.png");
+        using var file = File.Create(path);
+        bitmap.Encode(file, SKEncodedImageFormat.Png, 100);
+        return path;
+    }
+
+    public static SKRectI Ink(SKBitmap b) => Ink(b, c => c.Red < 128);
+
+    /// The rectangle around all pixels of a kind, empty when there are none.
+    public static SKRectI Ink(SKBitmap b, Func<SKColor, bool> counts)
     {
         var r = new SKRectI(b.Width, b.Height, 0, 0);
         for (int y = 0; y < b.Height; y++)
             for (int x = 0; x < b.Width; x++)
-                if (b.GetPixel(x, y).Red < 128)
+                if (counts(b.GetPixel(x, y)))
                     r = new SKRectI(Math.Min(r.Left, x), Math.Min(r.Top, y), Math.Max(r.Right, x + 1), Math.Max(r.Bottom, y + 1));
-        return r;
+        return r.Right == 0 ? SKRectI.Empty : r;
     }
 
-    static void Text(SKCanvas c, string text, float x, float y, float size, bool bold = false)
+    public static void Text(SKCanvas c, string text, float x, float y, float size, bool bold = false, SKColor? color = null)
     {
         string[] families = ["Arial", "Liberation Sans", "DejaVu Sans"];
         var face = families.Select(f => SKFontManager.Default.MatchFamily(f, bold ? SKFontStyle.Bold : SKFontStyle.Normal)).FirstOrDefault(f => f != null)
             ?? SKTypeface.Default;
         using var font = new SKFont(face, size);
-        using var paint = new SKPaint { Color = SKColors.Black, IsAntialias = true };
+        using var paint = new SKPaint { Color = color ?? SKColors.Black, IsAntialias = true };
         c.DrawText(text, x, y, SKTextAlign.Left, font, paint);
     }
 }
